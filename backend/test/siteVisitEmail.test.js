@@ -139,6 +139,30 @@ test("booking email is reported submitted only when SMTP accepts its recipient",
   assert.ok(database.statements.some(({ statement }) => statement.includes("email_status = 'Submitted'")));
 });
 
+test("booking confirmation uses Resend and records submitted only after acceptance", async () => {
+  const database = fakeDatabase();
+  let request;
+  const result = await submitSiteVisitConfirmationEmail(visit, {
+    database,
+    smtp: null,
+    resend: { apiKey: "resend-test-key", from: "ShinecoreX <updates@example.com>" },
+    createTransport() { assert.fail("Resend must not use SMTP."); },
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return { ok: true, status: 200, json: async () => ({ id: "email_789" }) };
+    },
+  });
+
+  assert.equal(result.status, "Submitted");
+  assert.equal(request.url, "https://api.resend.com/emails");
+  assert.equal(request.options.headers["Idempotency-Key"], `site-visit-confirmation-${visit.id}`);
+  const body = JSON.parse(request.options.body);
+  assert.equal(body.to[0], visit.lead.email);
+  assert.equal(body.from, "ShinecoreX <updates@example.com>");
+  assert.match(body.html, /Porur Garden Villa/);
+  assert.ok(database.statements.some(({ statement }) => statement.includes("email_status = 'Submitted'")));
+});
+
 test("booking email rejection is persisted as failed", async () => {
   const database = fakeDatabase();
   const result = await submitSiteVisitConfirmationEmail(visit, {

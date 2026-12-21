@@ -30,7 +30,17 @@ const smtpFrom = process.env.SMTP_FROM?.trim() || "";
 const smtpFromName = process.env.SMTP_FROM_NAME?.trim() || "";
 const smtpFromEmail = process.env.SMTP_FROM_EMAIL?.trim() || "";
 const smtpConfigured = Boolean(smtpHost && smtpPort && smtpUser && smtpPassword);
-if ([smtpHost, smtpPort, smtpUser, smtpPassword, smtpFrom, smtpFromName, smtpFromEmail].some(Boolean) && !smtpConfigured) {
+const resendApiKey = process.env.RESEND_API_KEY?.trim() || "";
+const resendFrom = process.env.RESEND_FROM?.trim() || "";
+const resendConfigured = Boolean(resendApiKey && resendFrom);
+if (Boolean(resendApiKey) !== Boolean(resendFrom)) {
+  throw new Error("Configure both RESEND_API_KEY and RESEND_FROM together.");
+}
+if (
+  !resendConfigured
+  && [smtpHost, smtpPort, smtpUser, smtpPassword, smtpFrom, smtpFromName, smtpFromEmail].some(Boolean)
+  && !smtpConfigured
+) {
   throw new Error("Configure SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD (or SMTP_PASS) together.");
 }
 if (smtpConfigured && (!Number.isInteger(Number(smtpPort)) || Number(smtpPort) < 1 || Number(smtpPort) > 65535)) {
@@ -94,6 +104,7 @@ export const config = Object.freeze({
     from: smtpFrom || smtpBookingFrom,
     bookingFrom: smtpBookingFrom,
   } : null,
+  resend: resendConfigured ? Object.freeze({ apiKey: resendApiKey, from: resendFrom }) : null,
   gmailInbox: Object.freeze(gmailInbox),
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "",

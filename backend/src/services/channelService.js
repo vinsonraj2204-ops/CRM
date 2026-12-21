@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import { config } from "../config.js";
 import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
+import { sendEmail } from "./emailDeliveryService.js";
 import { getTelegramBotToken, telegramApiRequest } from "./telegramService.js";
 import { stableConversationId } from "./conversationIdentity.js";
 
@@ -16,7 +17,9 @@ export async function sendChannelMessage(
     emailSubject,
     prefixReply = true,
     smtp = config.smtp,
+    resend = config.resend,
     createTransport = nodemailer.createTransport,
+    fetchImpl = globalThis.fetch,
   } = {},
 ) {
   const message = await pool.query(
@@ -78,7 +81,7 @@ export async function sendChannelMessage(
       }
       throw new HttpError(409, "This email is not available for delivery.", "EMAIL_NOT_SENDABLE");
     }
-    if (!smtp) throw new HttpError(503, "Email delivery is not configured.", "EMAIL_NOT_CONFIGURED");
+    if (!smtp && !resend) throw new HttpError(503, "Email delivery is not configured.", "EMAIL_NOT_CONFIGURED");
     const recipient = recipientEmail || conversation.email || conversation.email_address;
     if (!recipient) throw new HttpError(409, "This lead has no email address.", "EMAIL_ADDRESS_MISSING");
     const subject = String(emailSubject || conversation.subject || "Property enquiry")
@@ -86,24 +89,14 @@ export async function sendChannelMessage(
       .trim()
       .slice(0, 200) || "Property enquiry";
     try {
-      const transporter = createTransport({
-        host: smtp.host,
-        port: smtp.port,
-        secure: smtp.secure,
-        requireTLS: smtp.requireTLS,
-        auth: { user: smtp.user, pass: smtp.password },
-        connectionTimeout: 5000,
-        greetingTimeout: 5000,
-        socketTimeout: 8000,
-      });
-      await transporter.sendMail({
-        from: smtp.from,
+      await sendEmail({
         to: recipient,
         subject: !prefixReply || subject.toLowerCase().startsWith("re:") ? subject : `Re: ${subject}`,
         text: content,
-      });
+        idempotencyKey: `crm-message-${messageId}`,
+      }, { resend, smtp, createTransport, fetchImpl });
     } catch {
-      throw new HttpError(502, "Email delivery failed. Check the CRM SMTP configuration.", "CHANNEL_DELIVERY_FAILED");
+      throw new HttpError(502, "Email delivery failed. Check the CRM email provider configuration.", "CHANNEL_DELIVERY_FAILED");
     }
   } else if (conversation.channel === "telegram") {
     if (!conversation.external_id) {
@@ -159,11 +152,17 @@ export async function sendChannelMessage(
 
 export async function submitSiteVisitConfirmationEmail(
   visit,
-  { database = pool, smtp = config.smtp, createTransport = nodemailer.createTransport } = {},
+  {
+    database = pool,
+    smtp = config.smtp,
+    resend = config.resend,
+    createTransport = nodemailer.createTransport,
+    fetchImpl = globalThis.fetch,
+  } = {},
 ) {
   const email = visit.lead?.email;
   if (!email) return { status: "Failed", submittedAt: null };
-  if (!smtp) {
+  if (!smtp && !resend) {
     await database.query(
       "UPDATE site_visits SET email_status = 'Not configured' WHERE id = $1 AND email_status = 'Not submitted'",
       [visit.id],
@@ -278,31 +277,27 @@ export async function submitSiteVisitConfirmationEmail(
 </html>`;
   let info;
   try {
-    const transporter = createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
-      requireTLS: smtp.requireTLS,
-      auth: { user: smtp.user, pass: smtp.password },
-      connectionTimeout: 5000,
-      greetingTimeout: 5000,
-      socketTimeout: 8000,
-    });
-    info = await transporter.sendMail({
-      from: smtp.bookingFrom || smtp.from,
+    info = await sendEmail({
+      from: smtp?.bookingFrom || smtp?.from,
       to: email,
       subject,
       text,
       html,
-    });
-    const accepted = (info.accepted || []).some(
-      (recipient) => String(recipient).toLowerCase() === email.toLowerCase(),
-    );
-    if (!accepted) throw new Error("The SMTP provider did not accept the recipient.");
+      idempotencyKey: `site-visit-confirmation-${visit.id}`,
+    }, { resend, smtp, createTransport, fetchImpl });
+    if (resend) {
+      if (!info?.id) throw new Error("Resend did not return an email ID.");
+    } else {
+      const accepted = (info.accepted || []).some(
+        (recipient) => String(recipient).toLowerCase() === email.toLowerCase(),
+      );
+      if (!accepted) throw new Error("The SMTP provider did not accept the recipient.");
+    }
   } catch (error) {
     console.error("Site-visit confirmation email submission failed.", {
       siteVisitId: visit.id,
       errorCode: error?.code || error?.name || "SMTP_DELIVERY_FAILED",
+      httpStatus: error?.status || null,
     });
     await database.query(
       "UPDATE site_visits SET email_status = 'Failed' WHERE id = $1 AND email_status = 'Submitting'",
