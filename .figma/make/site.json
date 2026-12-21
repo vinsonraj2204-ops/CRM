@@ -1,0 +1,10 @@
+{
+  "description": "A real estate CRM for agents and administrators to manage leads, properties, deals, communications, tasks, and performance in one workspace.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

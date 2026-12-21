@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" role="img" aria-label="Property photo unavailable">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#dce8f1"/>
+      <stop offset="1" stop-color="#a8bdc9"/>
+    </linearGradient>
+    <linearGradient id="building" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8f6ef"/>
+      <stop offset="1" stop-color="#d4d8d1"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#sky)"/>
+  <circle cx="970" cy="150" r="68" fill="#f3e8cd" opacity=".75"/>
+  <path d="M0 595 250 485l215 110 226-138 251 138 258-119v324H0Z" fill="#849d8d"/>
+  <path d="m318 319 207-142 208 142v330H318Z" fill="url(#building)"/>
+  <path d="m286 329 239-171 239 171h-66L525 225 352 329Z" fill="#526c6a"/>
+  <rect x="375" y="350" width="82" height="91" rx="4" fill="#91acb3"/>
+  <rect x="489" y="350" width="82" height="91" rx="4" fill="#91acb3"/>
+  <rect x="603" y="350" width="82" height="91" rx="4" fill="#91acb3"/>
+  <rect x="489" y="480" width="82" height="169" rx="4" fill="#9b8064"/>
+  <path d="M0 650h1200v150H0Z" fill="#596b62"/>
+</svg>

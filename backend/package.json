@@ -1,0 +1,34 @@
+{
+  "name": "shinecorex-shared-api",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "node scripts/migrate.js && node --watch src/server.js",
+    "start": "node scripts/migrate.js && node src/server.js",
+    "db:migrate": "node scripts/migrate.js",
+    "db:import-haven-demos": "node scripts/import-haven-demo-properties.js",
+    "db:remove-haven-demos": "node scripts/remove-haven-demo-properties.js",
+    "db:report-telegram-links": "node scripts/report-telegram-customer-links.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^10.6.7",
+    "pg": "^8.16.3",
+    "socket.io": "^4.8.4",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "supertest": "^7.1.4"
+  }
+}

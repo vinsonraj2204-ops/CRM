@@ -1,0 +1,498 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
+process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-characters";
+
+const {
+  acknowledgeNotification,
+  dispatchPendingTelegramHandoffUpdates,
+  markNotificationRead,
+  markNotificationViewed,
+  updateConversationControl,
+} = await import("../src/services/communicationService.js");
+const { requestConversationHandoff, syncConversation } = await import("../src/services/conversationService.js");
+const {
+  hasOnlineEmployees,
+  setNotificationSocketServer,
+} = await import("../src/services/notificationSocket.js");
+
+function handoffDatabase({ existingNotification = false, acknowledgedNotification = false } = {}) {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT c.id, c.control_mode")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "conversation-1",
+            control_mode: "human",
+            lead_id: "lead-1",
+            channel: "telegram",
+            control_version: 4,
+            waiting_for_employee: true,
+            assigned_to: null,
+            assigned_to_name: null,
+            customer_name: "Customer",
+            phone: null,
+            property_name: "Porur Home",
+            last_message: "Please have a person call me.",
+          }],
+        };
+      }
+      if (statement.includes("SELECT id FROM notifications")) {
+        if (acknowledgedNotification) {
+          return statement.includes("acknowledged_at IS NULL")
+            ? { rowCount: 0, rows: [] }
+            : { rowCount: 1, rows: [{ id: "notification-acknowledged" }] };
+        }
+        return existingNotification
+          ? { rowCount: 1, rows: [{ id: "notification-existing" }] }
+          : { rowCount: 0, rows: [] };
+      }
+      if (statement.startsWith("INSERT INTO notifications")) {
+        return { rowCount: 1, rows: [{ id: "notification-1" }] };
+      }
+      if (statement.includes("SELECT response_deadline_at")) {
+        return { rowCount: 1, rows: [{ response_deadline_at: "2026-12-19T10:00:00.000Z" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  return {
+    statements,
+    async connect() { return client; },
+  };
+}
+
+test("online employee presence is derived from authenticated CRM sockets", async () => {
+  setNotificationSocketServer({
+    async fetchSockets() {
+      return [
+        { data: { user: { role: "customer" } } },
+        { data: { user: { role: "employee" } } },
+      ];
+    },
+  });
+  try {
+    assert.equal(await hasOnlineEmployees(), true);
+    setNotificationSocketServer({
+      async fetchSockets() {
+        return [{ data: { user: { role: "customer" } } }];
+      },
+    });
+    assert.equal(await hasOnlineEmployees(), false);
+  } finally {
+    setNotificationSocketServer(null);
+  }
+});
+
+test("returning a Telegram conversation to AI clears assignment and acknowledges handoff notifications", async () => {
+  const statements = [];
+  const events = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT c.id, c.channel, c.control_mode")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "conversation-1",
+            channel: "telegram",
+            control_mode: "human",
+            control_version: 4,
+            waiting_for_employee: false,
+            assigned_to: "employee-1",
+            assigned_to_name: "Employee",
+          }],
+        };
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "control-message-1",
+            content: "The ShinecoreX AI assistant is available again. Send a message whenever you need help.",
+          }],
+        };
+      }
+      if (statement.startsWith("INSERT INTO conversation_control_events")) {
+        return { rowCount: 1, rows: [{ id: "event-1", created_at: "2026-12-19T10:00:00.000Z" }] };
+      }
+      if (statement.startsWith("UPDATE notifications")) {
+        return { rowCount: 1, rows: [{ id: "handoff-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+        },
+      };
+    },
+  });
+
+  try {
+    const result = await updateConversationControl(
+      "conversation-1",
+      "ai",
+      { id: "employee-1", role: "employee", display_name: "Employee" },
+      undefined,
+      { database },
+    );
+    assert.equal(result.assigned_to, null);
+    assert.equal(result.waiting_for_employee, false);
+    assert.equal(result.notification_message.content, "The ShinecoreX AI assistant is available again. Send a message whenever you need help.");
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  const conversationUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE conversations"));
+  assert.equal(conversationUpdate.values[4], null);
+  assert.ok(statements.some(({ statement }) => statement.startsWith("UPDATE leads")));
+  assert.deepEqual(events, [{
+    room: "crm-notification-employees",
+    event: "notification:acknowledged",
+    payload: { notificationIds: ["handoff-1"] },
+  }]);
+});
+
+test("Telegram handoff creates a fresh notification after its previous request was acknowledged", async () => {
+  const database = handoffDatabase({ acknowledgedNotification: true });
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+          assert.ok(database.statements.some(({ statement }) => statement === "COMMIT"));
+        },
+      };
+    },
+  });
+
+  try {
+    await requestConversationHandoff("conversation-1", null, { database });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  const insert = database.statements.find(({ statement }) => statement.startsWith("INSERT INTO notifications"));
+  assert.deepEqual(insert.values, [
+    "telegram",
+    "lead-1",
+    "conversation-1",
+    "Please have a person call me.",
+  ]);
+  const existingLookup = database.statements.find(({ statement }) => statement.includes("SELECT id FROM notifications"));
+  assert.match(existingLookup.statement, /acknowledged_at IS NULL/);
+  assert.match(existingLookup.statement, /response_status IS DISTINCT FROM 'Resolved'/);
+  assert.deepEqual(events, [{
+    room: "crm-notification-employees",
+    event: "notification:created",
+    payload: {
+      notificationId: "notification-1",
+      channel: "telegram",
+      kind: "customer_assistance",
+    },
+  }]);
+});
+
+test("marking a notification read records viewed state without acknowledging it", async () => {
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+        },
+      };
+    },
+  });
+
+  try {
+    const result = await markNotificationRead("notification-1", {
+      database: {
+        async query(statement, values) {
+          assert.match(statement, /SET read_at = COALESCE\(read_at, NOW\(\)\), viewed_at = COALESCE\(viewed_at, NOW\(\)\)/);
+          assert.deepEqual(values, ["notification-1"]);
+          return { rowCount: 1, rows: [{ id: "notification-1" }] };
+        },
+      },
+    });
+    assert.deepEqual(result, { updated: 1 });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  assert.deepEqual(events, [{
+    room: "crm-notification-employees",
+    event: "notification:viewed",
+    payload: { notificationIds: ["notification-1"] },
+  }]);
+});
+
+test("explicit acknowledgement persists handled state and broadcasts across sessions", async () => {
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+        },
+      };
+    },
+  });
+
+  try {
+    const result = await acknowledgeNotification("notification-1", {
+      database: {
+        async query(statement, values) {
+          assert.match(statement, /acknowledged_at = COALESCE\(acknowledged_at, NOW\(\)\)/);
+          assert.deepEqual(values, ["notification-1"]);
+          return { rowCount: 1, rows: [{ id: "notification-1" }] };
+        },
+      },
+    });
+    assert.deepEqual(result, { updated: 1 });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  assert.deepEqual(events, [{
+    room: "crm-notification-employees",
+    event: "notification:acknowledged",
+    payload: { notificationIds: ["notification-1"] },
+  }]);
+});
+
+test("opening notification details records viewed_at without setting read or acknowledgement", async () => {
+  let statementSeen = "";
+  const result = await markNotificationViewed("notification-1", {
+    database: {
+      async query(statement, values) {
+        statementSeen = statement;
+        assert.deepEqual(values, ["notification-1"]);
+        return { rowCount: 1, rows: [{ id: "notification-1" }] };
+      },
+    },
+  });
+  assert.match(statementSeen, /SET viewed_at = COALESCE\(viewed_at, NOW\(\)\)/);
+  assert.doesNotMatch(statementSeen, /read_at|acknowledged_at/);
+  assert.deepEqual(result, { updated: 1 });
+});
+
+test("Telegram handoff status worker sends a meaningful update after one minute", async () => {
+  const now = new Date("2026-12-19T10:01:00.000Z");
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, conversation_id") && statement.includes("FOR UPDATE SKIP LOCKED")) {
+        return { rowCount: 1, rows: [{ id: "notification-1", conversation_id: "conversation-1" }] };
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) {
+        return { rowCount: 1, rows: [{ id: "status-message-1" }] };
+      }
+      if (statement.startsWith("UPDATE chat_messages SET delivery_status = 'sending'")) {
+        return { rowCount: 1, rows: [{ id: "status-message-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = {
+    async query(statement) {
+      statements.push({ statement });
+      if (statement.includes("SELECT n.id::text, n.conversation_id")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "notification-1",
+            conversation_id: "conversation-1",
+            response_deadline_at: "2026-12-19T10:02:00.000Z",
+            created_at: "2026-12-19T10:00:00.000Z",
+          }],
+        };
+      }
+      if (statement.startsWith("SELECT id FROM notifications")) return { rowCount: 1, rows: [{ id: "notification-1" }] };
+      return { rowCount: 1, rows: [] };
+    },
+    async connect() { return client; },
+  };
+  const sent = [];
+  const result = await dispatchPendingTelegramHandoffUpdates({
+    database,
+    now,
+    async sendMessage(...args) { sent.push(args); },
+  });
+
+  assert.deepEqual(result, { delivered: 1 });
+  assert.deepEqual(sent, [["conversation-1", "status-message-1", "We're still connecting you with a property team member. Your request remains in the queue, and we'll update you when someone joins."]]);
+  assert.ok(statements.some(({ statement }) => statement === "COMMIT"));
+  const claimStaleMessage = statements.find(({ statement }) => statement.startsWith("UPDATE chat_messages SET delivery_status = 'sending'"));
+  assert.match(claimStaleMessage.statement, /occurred_at <= \$2::timestamptz - INTERVAL '30 seconds'/);
+});
+
+test("Telegram handoff status worker marks expiry without claiming an employee was assigned", async () => {
+  const now = new Date("2026-12-19T10:02:01.000Z");
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, conversation_id") && statement.includes("FOR UPDATE SKIP LOCKED")) {
+        return { rowCount: 1, rows: [{ id: "notification-1", conversation_id: "conversation-1" }] };
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) {
+        return { rowCount: 1, rows: [{ id: "expired-message-1" }] };
+      }
+      if (statement.startsWith("UPDATE chat_messages SET delivery_status = 'sending'")) {
+        return { rowCount: 1, rows: [{ id: "expired-message-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = {
+    async query(statement) {
+      statements.push({ statement });
+      if (statement.includes("SELECT n.id::text, n.conversation_id")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "notification-1",
+            conversation_id: "conversation-1",
+            response_deadline_at: "2026-12-19T10:02:00.000Z",
+            created_at: "2026-12-19T10:00:00.000Z",
+          }],
+        };
+      }
+      if (statement.startsWith("SELECT id FROM notifications")) return { rowCount: 1, rows: [{ id: "notification-1" }] };
+      return { rowCount: 1, rows: [] };
+    },
+    async connect() { return client; },
+  };
+  const sent = [];
+  await dispatchPendingTelegramHandoffUpdates({
+    database,
+    now,
+    async sendMessage(...args) { sent.push(args); },
+  });
+
+  assert.ok(statements.some(({ statement }) => statement.startsWith("UPDATE notifications SET response_status = 'Overdue'")));
+  assert.match(sent[0][2], /no team member has joined yet/);
+  assert.doesNotMatch(sent[0][2], /assigned/i);
+});
+
+test("an existing active handoff is not duplicated or rebroadcast", async () => {
+  const database = handoffDatabase({ existingNotification: true });
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+        },
+      };
+    },
+  });
+
+  try {
+    await requestConversationHandoff("conversation-1", null, { database });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  assert.equal(database.statements.some(({ statement }) => statement.startsWith("INSERT INTO notifications")), false);
+  assert.deepEqual(events, []);
+});
+
+test("new customer messages emit the persisted notification after commit", async () => {
+  const statements = [];
+  const client = {
+    async query(statement) {
+      statements.push(statement);
+      if (statement.includes("SELECT c.id, c.lead_id, l.customer_name")) return { rowCount: 0, rows: [] };
+      if (statement.includes("SELECT id FROM customers")) return { rowCount: 0, rows: [] };
+      if (statement.includes("SELECT id FROM leads WHERE EXISTS")) return { rowCount: 0, rows: [] };
+      if (statement.includes("INSERT INTO leads")) {
+        return { rowCount: 1, rows: [{
+          id: "lead-message",
+          customer_name: "Customer",
+          phone: null,
+          email: null,
+          property_id: null,
+          source: "Telegram",
+          status: "New",
+          budget: null,
+          requirements: {},
+          notes: "",
+        }] };
+      }
+      if (statement.includes("INSERT INTO conversations")) {
+        return { rowCount: 1, rows: [{ mode: "ai", version: 1, waiting_for_employee: false }] };
+      }
+      if (statement.includes("INSERT INTO chat_messages")) return { rowCount: 1, rows: [{ id: "message-1" }] };
+      if (statement.includes("INSERT INTO notifications")) {
+        return { rowCount: 1, rows: [{ id: statement.includes("customer_message") ? "message-notification" : "new-conversation-notification" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+          assert.ok(statements.includes("COMMIT"));
+        },
+      };
+    },
+  });
+
+  try {
+    await syncConversation("telegram-conversation", {
+      channel: "telegram",
+      identity: { channel: "telegram", external_id: "telegram-chat-1", metadata: { username: "customer" } },
+      customer: { name: "Customer", phone: null, email: null },
+      enquiry: { summary: "Hello", requirements: {} },
+      messages: [
+        {
+          id: "external-message-1",
+          role: "customer",
+          sender_name: "Customer",
+          content: "I need help with a property.",
+          occurred_at: "2026-01-01T10:00:00.000Z",
+        },
+        {
+          id: "external-message-2",
+          role: "customer",
+          sender_name: "Customer",
+          content: "/human",
+          occurred_at: "2026-01-01T10:00:01.000Z",
+        },
+      ],
+    }, { database });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  assert.equal(events.length, 1);
+  assert.equal(statements.filter((statement) => statement.startsWith("INSERT INTO notifications") && statement.includes("customer_message")).length, 1);
+  assert.equal(events[0].event, "notification:created");
+  assert.deepEqual(events[0].payload, {
+    notificationIds: ["new-conversation-notification", "message-notification"],
+    channel: "telegram",
+    kind: "customer_message",
+  });
+});
