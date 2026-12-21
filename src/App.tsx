@@ -11,7 +11,7 @@ import {
 } from "./conversationMessages";
 import { NotificationSoundManager } from "./notificationSoundManager";
 
-const notificationSoundPath = `${import.meta.env.BASE_URL}assets/notification.wav`;
+import notificationSoundPath from "./assets/notification.wav";
 
 type Page =
   | "Dashboard"
@@ -965,6 +965,7 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
         starts_at: string;
         status: string;
       } | null = null;
+      let emailSubmissionStatus: string | null = null;
       try {
         if (editing) {
           await apiRequest(`/site-visits/${editing.id}`, {
@@ -990,6 +991,7 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
                 starts_at: string;
                 status: string;
               } | null;
+              emailCommunication?: { status: string };
             };
           }>("/site-visits", {
             method: "POST",
@@ -1009,6 +1011,7 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
           if (result.data.already_booked && result.data.existing_booking) {
             existingBooking = result.data.existing_booking;
           }
+          emailSubmissionStatus = result.data.emailCommunication?.status || null;
         }
         const refreshed = await refresh();
         onChanged();
@@ -1017,6 +1020,8 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
         setRescheduling(false);
         setNotice(existingBooking
           ? `Existing visit ${existingBooking.reference} · ${existingBooking.property_name} · ${new Date(existingBooking.starts_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} · ${existingBooking.status}.`
+          : emailSubmissionStatus === "Failed" || emailSubmissionStatus === "Not configured"
+            ? "Site visit created, but the confirmation email could not be submitted."
           : refreshed
             ? rescheduling ? "Site visit rescheduled." : editing ? "Site visit updated." : "Site visit created."
             : "The update was saved, but site visits could not refresh.");
@@ -5517,9 +5522,13 @@ function App() {
     audio.addEventListener("loadeddata", markLoaded);
     notificationAudioRef.current = audio;
     notificationSoundManagerRef.current = soundManager;
+    const updateVisibility = () => soundManager.setVisible(document.visibilityState === "visible");
+    updateVisibility();
+    document.addEventListener("visibilitychange", updateVisibility);
     audio.load();
     return () => {
       soundManager.destroy();
+      document.removeEventListener("visibilitychange", updateVisibility);
       audio.removeEventListener("canplaythrough", markLoaded);
       audio.removeEventListener("error", markFailed);
       audio.removeEventListener("loadeddata", markLoaded);
@@ -5756,7 +5765,7 @@ function App() {
     }
   };
   useEffect(() => {
-    if (!user || soundReady) return undefined;
+    if (soundReady) return undefined;
     const enableAudioOnInteraction = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(".notification-test-sound")) return;
       void initializeSound(false);
@@ -5841,6 +5850,7 @@ function App() {
     }
   };
   const dismissToast=async(item:CrmNotification)=>{
+    stopNotificationSound(item.id);
     dismissedNotificationIdsRef.current.add(item.id);
     try { localStorage.setItem(notificationPreferenceKey("dismissed"),JSON.stringify(Array.from(dismissedNotificationIdsRef.current).slice(-200))); }
     catch(error) { console.error("Could not save dismissed notification state.",error); }

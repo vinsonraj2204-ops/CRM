@@ -6,7 +6,11 @@ process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-cha
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-that-is-at-least-thirty-two-characters";
 
 const { submitSiteVisitConfirmationEmail } = await import("../src/services/channelService.js");
-const { patchSiteVisit, postSiteVisitEmailRetry } = await import("../src/controllers/siteVisitController.js");
+const {
+  patchSiteVisit,
+  postSiteVisit,
+  postSiteVisitEmailRetry,
+} = await import("../src/controllers/siteVisitController.js");
 const { getSiteVisitEmailDetails } = await import("../src/services/siteVisitService.js");
 
 function fakeDatabase() {
@@ -29,6 +33,63 @@ const visit = {
   customer_location: "At the property",
   reference: "SCX-C07B7FDA66524C4A9C7D",
 };
+
+test("a newly saved CRM site visit submits one confirmation email without undoing the booking", async () => {
+  const calls = [];
+  const response = {
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; },
+  };
+  await postSiteVisit({
+    body: { customer_name: "Asha Kumar" },
+    auth: { user: { id: "employee-id" } },
+  }, response, {
+    database: {},
+    createVisit: async (_body, options) => {
+      calls.push("persist");
+      assert.equal(options.actorId, "employee-id");
+      return { ...visit, lead_id: "lead-id", bookingAccessToken: "private-token" };
+    },
+    dispatchNotifications: async () => {
+      calls.push("notify");
+      throw new Error("Telegram is temporarily unavailable.");
+    },
+    getVisit: async () => {
+      calls.push("read");
+      return visit;
+    },
+    submitEmail: async () => {
+      calls.push("email");
+      return { status: "Failed", submittedAt: null };
+    },
+  });
+
+  assert.deepEqual(calls, ["persist", "notify", "read", "email"]);
+  assert.equal(response.statusCode, 201);
+  assert.equal(response.body.data.emailCommunication.status, "Failed");
+  assert.equal(response.body.data.bookingAccessToken, undefined);
+});
+
+test("a duplicate CRM site visit does not submit a duplicate confirmation email", async () => {
+  let submitCount = 0;
+  const response = {
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; },
+  };
+  await postSiteVisit({
+    body: {},
+    auth: { user: { id: "employee-id" } },
+  }, response, {
+    database: {},
+    createVisit: async () => ({ ...visit, duplicate: true }),
+    getVisit: async () => visit,
+    submitEmail: async () => { submitCount += 1; return { status: "Submitted" }; },
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(submitCount, 0);
+  assert.equal(response.body.data.emailCommunication, undefined);
+});
 
 test("booking email is reported submitted only when SMTP accepts its recipient", async () => {
   const database = fakeDatabase();
@@ -62,12 +123,13 @@ test("booking email is reported submitted only when SMTP accepts its recipient",
   assert.ok(result.submittedAt);
   assert.equal(email.to, "asha@example.com");
   assert.deepEqual(email.from, { name: "HAVEN AI Agent", address: "team@example.com" });
-  assert.match(email.subject, /^HAVEN AI Agent/);
+  assert.match(email.subject, /^ShinecoreX/);
   assert.match(email.text, /Asia\/Kolkata/);
   assert.match(email.text, /Porur Garden Villa/);
   assert.match(email.text, /Asha Kumar/);
   assert.match(email.text, /SCX-C07B7FDA66524C4A9C7D/);
   assert.match(email.html, /HAVEN AI Agent/);
+  assert.match(email.html, /SHINECOREX/);
   assert.match(email.html, /Porur Garden Villa/);
   assert.match(email.html, /&lt;script&gt;/, "HTML content is escaped");
   assert.equal(transportOptions.requireTLS, true);

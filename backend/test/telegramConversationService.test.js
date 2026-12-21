@@ -664,10 +664,11 @@ test("a pending date step consumes Tomorrow as a date and retains property filte
     assert.match(completed.reply, /Location: Porur, Chennai/);
     assert.match(completed.reply, /Booking ID: SV-0123456789AB/);
     assert.match(completed.reply, /Status: Pending Assignment/);
-    assert.equal(emailRequested, false);
+    assert.equal(emailRequested, true);
+    assert.match(completed.reply, /accepted by our email provider/i);
   });
 
-  test("a pending Telegram booking does not send confirmation email before CRM confirmation", async () => {
+  test("a persisted Telegram booking submits a confirmation email without blocking on SMTP failure", async () => {
     const database = {
       async query(statement) {
         if (statement.includes("SELECT l.id AS lead_id, l.customer_id")) {
@@ -734,7 +735,8 @@ test("a pending date step consumes Tomorrow as a date and retains property filte
       const completed = await result.afterPersist();
       assert.match(completed.reply, /Booking ID: SV-0123456789AB/);
       assert.match(completed.reply, /Status: Pending Assignment/);
-      assert.equal(emailRequested, false);
+      assert.equal(emailRequested, true);
+      assert.match(completed.reply, /could not submit the confirmation email/i);
     } finally {
       console.error = originalError;
     }

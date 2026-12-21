@@ -22,7 +22,7 @@ test("dashboard overview returns database-backed metrics, distinct pipeline stag
           closed_won_value: "400000",
         }] };
       }
-      if (statement.includes("WITH latest_deals")) {
+      if (statement.includes("WITH mapped_deals")) {
         return { rows: [
           { stage: "New opportunities", count: "6" },
           { stage: "Site visit", count: "3" },
@@ -70,11 +70,17 @@ test("dashboard overview returns database-backed metrics, distinct pipeline stag
   assert.equal(result.upcoming_visits[0].id, "visit-1");
   assert.equal(result.monthly_revenue[0].revenue, 400000);
   const metricsQuery = statements.find((statement) => statement.includes("AS lead_count"));
-  const pipelineQuery = statements.find((statement) => statement.includes("WITH latest_deals"));
+  const pipelineQuery = statements.find((statement) => statement.includes("WITH mapped_deals"));
   const revenueQuery = statements.find((statement) => statement.includes("WITH months AS"));
-  assert.ok(pipelineQuery?.includes("DISTINCT ON (lead_id)"));
+  assert.ok(pipelineQuery?.includes("COUNT(*)::int AS count"));
+  assert.doesNotMatch(pipelineQuery || "", /DISTINCT ON|FROM leads/);
   assert.match(metricsQuery, /FROM deals WHERE archived_at IS NULL/);
   assert.match(pipelineQuery, /FROM deals\s+WHERE archived_at IS NULL/);
+  assert.match(pipelineQuery, /LOWER\(BTRIM\(stage\)\)/);
+  assert.ok(statements.find((statement) => statement.includes("SELECT v.id, v.lead_id"))
+    ?.includes("LOWER(BTRIM(COALESCE(v.status, ''))) NOT IN ('cancelled', 'completed')"));
   assert.match(revenueQuery, /d\.archived_at IS NULL/);
-  assert.ok(statements.find((statement) => statement.includes("SELECT v.id, v.lead_id"))?.includes("ORDER BY v.starts_at ASC"));
+  const upcomingQuery = statements.find((statement) => statement.includes("SELECT v.id, v.lead_id"));
+  assert.ok(upcomingQuery?.includes("v.starts_at >= NOW()"));
+  assert.ok(upcomingQuery?.includes("ORDER BY v.starts_at ASC"));
 });

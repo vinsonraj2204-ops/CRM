@@ -16,9 +16,9 @@ const MAX_MATCHES = 20;
 export const TELEGRAM_BOOKING_LOOKUP_WELCOME =
   "Please enter your registered full name.";
 export const TELEGRAM_BOOKING_LOOKUP_VERIFY_PROMPT =
-  "Please enter the last 4 digits of your registered mobile number.";
+  "Please enter your registered mobile number.";
 export const TELEGRAM_BOOKING_LOOKUP_REFERENCE_PROMPT =
-  "Multiple bookings match those details. Please enter the booking reference from your confirmation to continue.";
+  "Please enter the Booking ID from your confirmation.";
 export const TELEGRAM_BOOKING_LOOKUP_NOT_FOUND =
   "We couldn't find a CRM record matching those details. Please check your registered name.";
 
@@ -29,33 +29,16 @@ function normalizedNameSql(expression) {
 const FIND_BOOKING_CUSTOMERS_SQL = `
   SELECT DISTINCT l.id::text AS lead_id,
          l.customer_id::text AS customer_id,
+         COALESCE(NULLIF(BTRIM(c.full_name), ''), NULLIF(BTRIM(l.customer_name), '')) AS customer_name,
+         CASE WHEN l.customer_id IS NULL THEN 'Lead record' ELSE 'Customer record' END AS record_type,
          COALESCE(NULLIF(BTRIM(c.phone), ''), NULLIF(BTRIM(c.phone_normalized), ''),
-                  NULLIF(BTRIM(l.phone), ''), NULLIF(BTRIM(l.phone_normalized), ''),
-                  NULLIF(BTRIM(booking.customer_phone), ''),
-                  NULLIF(BTRIM(deal.customer_phone), '')) AS registered_phone,
+                  NULLIF(BTRIM(l.phone), ''), NULLIF(BTRIM(l.phone_normalized), '')) AS registered_phone,
          l.phone AS lead_phone,
          l.phone_normalized AS lead_phone_normalized,
          c.phone AS customer_phone,
-         c.phone_normalized AS customer_phone_normalized,
-         booking.customer_phone AS reservation_phone,
-         deal.customer_phone AS deal_phone
+         c.phone_normalized AS customer_phone_normalized
   FROM leads l
   LEFT JOIN customers c ON c.id = l.customer_id
-  LEFT JOIN LATERAL (
-    SELECT r.customer_phone
-    FROM property_reservations r
-    WHERE r.lead_id = l.id
-    ORDER BY r.created_at DESC
-    LIMIT 1
-  ) booking ON TRUE
-  LEFT JOIN LATERAL (
-    SELECT d.customer_phone
-    FROM deals d
-    WHERE d.lead_id = l.id AND d.archived_at IS NULL
-      AND d.stage IN ('Booked', 'Closed Won')
-    ORDER BY d.created_at DESC
-    LIMIT 1
-  ) deal ON TRUE
   WHERE (
       ${normalizedNameSql("l.customer_name")} LIKE '%' || LOWER($1) || '%' ESCAPE '!'
       OR ${normalizedNameSql("c.full_name")} LIKE '%' || LOWER($1) || '%' ESCAPE '!'
@@ -84,32 +67,13 @@ const FIND_SELECTED_CUSTOMERS_SQL = `
          c.status AS customer_status,
          COALESCE(NULLIF(BTRIM(c.full_name), ''), NULLIF(BTRIM(l.customer_name), '')) AS customer_name,
          COALESCE(NULLIF(BTRIM(c.phone), ''), NULLIF(BTRIM(c.phone_normalized), ''),
-                  NULLIF(BTRIM(l.phone), ''), NULLIF(BTRIM(l.phone_normalized), ''),
-                  NULLIF(BTRIM(booking.customer_phone), ''),
-                  NULLIF(BTRIM(deal.customer_phone), '')) AS registered_phone,
+                  NULLIF(BTRIM(l.phone), ''), NULLIF(BTRIM(l.phone_normalized), '')) AS registered_phone,
          l.phone AS lead_phone,
          l.phone_normalized AS lead_phone_normalized,
          c.phone AS customer_phone,
-         c.phone_normalized AS customer_phone_normalized,
-         booking.customer_phone AS reservation_phone,
-         deal.customer_phone AS deal_phone
+         c.phone_normalized AS customer_phone_normalized
   FROM leads l
   LEFT JOIN customers c ON c.id = l.customer_id
-  LEFT JOIN LATERAL (
-    SELECT r.customer_phone
-    FROM property_reservations r
-    WHERE r.lead_id = l.id
-    ORDER BY r.created_at DESC
-    LIMIT 1
-  ) booking ON TRUE
-  LEFT JOIN LATERAL (
-    SELECT d.customer_phone
-    FROM deals d
-    WHERE d.lead_id = l.id AND d.archived_at IS NULL
-      AND d.stage IN ('Booked', 'Closed Won')
-    ORDER BY d.created_at DESC
-    LIMIT 1
-  ) deal ON TRUE
   WHERE l.id = ANY($1::uuid[])
 `;
 
@@ -274,23 +238,13 @@ function oneLine(value, fallback = "Not available in the CRM record.") {
 }
 
 function getRegisteredPhones(row) {
-  const customerPhones = [row.customer_phone, row.customer_phone_normalized]
-    .map(normalizeTelegramMobileE164)
-    .filter(Boolean);
-  const leadPhones = [row.lead_phone, row.lead_phone_normalized]
-    .map(normalizeTelegramMobileE164)
-    .filter(Boolean);
-  const canonicalPhones = row.customer_id ? customerPhones : leadPhones;
-  const phones = canonicalPhones.length
-    ? canonicalPhones
-    : [...leadPhones, ...customerPhones, row.registered_phone, row.reservation_phone, row.deal_phone]
-      .map(normalizeTelegramMobileE164)
-      .filter(Boolean);
-  return [...new Set(phones)];
-}
-
-function getRegisteredPhone(row) {
-  return getRegisteredPhones(row)[0] || null;
+  return [...new Set([
+    row.customer_phone,
+    row.customer_phone_normalized,
+    row.lead_phone,
+    row.lead_phone_normalized,
+    row.registered_phone,
+  ].map(normalizeTelegramMobileE164).filter(Boolean))];
 }
 
 function formatDate(value, timezone, options) {
@@ -346,7 +300,6 @@ function formatBookingDetails(rows) {
       `Customer Name: ${oneLine(row.customer_name)}`,
       `${index + 1}. Booking ID: ${oneLine(row.booking_reference)}`,
       `Property: ${oneLine(row.property_name)}`,
-      `Property ID: ${oneLine(row.property_id)}`,
       `Property Type: ${oneLine(row.property_type)}`,
       `Location: ${oneLine(location)}`,
       ...(bedrooms === null || bedrooms === undefined ? [] : [`Bedrooms: ${bedrooms}`]),
@@ -400,6 +353,47 @@ function bookingLookupUnavailable(state, error) {
   };
 }
 
+async function failedBookingVerification({
+  chatId,
+  currentState,
+  lookup,
+  reply,
+  database,
+  now,
+}) {
+  const failure = await recordTelegramVerificationFailure(chatId, "customer_data", {
+    database,
+    now,
+    previousAttempts: Number(lookup.attempts || 0),
+  });
+  if (failure.lockedUntil) {
+    return {
+      state: createLookupState(currentState, "booking_lookup_name", {
+        ...lookup,
+        attempts: failure.attempts,
+        lockedUntil: failure.lockedUntil.toISOString(),
+        candidateLeadIds: [],
+        candidateLabels: [],
+        candidateCustomerIds: [],
+        selectedLeadId: null,
+        selectedCustomerId: null,
+        phoneVerified: false,
+        bookingOptions: [],
+      }, now),
+      reply: "Verification failed. Too many attempts; please try again in 10 minutes or contact our team.",
+    };
+  }
+  const attemptsLeft = Math.max(0, MAX_VERIFICATION_ATTEMPTS - failure.attempts);
+  return {
+    state: createLookupState(currentState, currentState.pendingAction, {
+      ...lookup,
+      attempts: failure.attempts,
+    }, now),
+    reply: `${reply} ${attemptsLeft} ${attemptsLeft === 1 ? "attempt" : "attempts"} left.`,
+    replyMarkup: { remove_keyboard: true },
+  };
+}
+
 export function startTelegramBookingLookup(state = {}, now = new Date()) {
   const previous = state.bookingLookup || {};
   const activeLock = lockedUntil(previous, now);
@@ -417,7 +411,6 @@ export function startTelegramBookingLookup(state = {}, now = new Date()) {
     verificationCandidateLeadIds: [],
     verificationCandidates: [],
     customerVerificationVersion: 3,
-    verificationMethod: null,
     bookingDraft: null,
     selectedPropertyId: null,
     selectedVisitId: null,
@@ -428,8 +421,10 @@ export function startTelegramBookingLookup(state = {}, now = new Date()) {
       ...previous,
       selectedLeadId: null,
       candidateLeadIds: [],
+      candidateLabels: [],
+      candidateCustomerIds: [],
       bookingOptions: [],
-      lastFour: null,
+      phoneVerified: false,
     };
     return {
       state: resetState(lookup),
@@ -441,12 +436,15 @@ export function startTelegramBookingLookup(state = {}, now = new Date()) {
   }
   const lookup = {
     candidateLeadIds: [],
+    candidateLabels: [],
+    candidateCustomerIds: [],
     selectedLeadId: null,
     selectedCustomerId: null,
     attempts: 0,
     bookingOptions: [],
     lockedUntil: null,
-    verificationVersion: 2,
+    phoneVerified: false,
+    verificationVersion: 3,
   };
   return {
     state: resetState(lookup),
@@ -465,7 +463,7 @@ async function completeBookingLookup({
   database,
   linkIdentity,
   now,
-  verificationMethod = "telegram_booking_lookup_phone_last4",
+  verificationMethod = "telegram_booking_lookup_phone_and_reference",
 }) {
   const verifiedAt = now.toISOString();
   const verifiedUntil = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
@@ -480,7 +478,7 @@ async function completeBookingLookup({
     conversationId,
     leadId: customer.lead_id,
     identityMetadata: verifiedMetadata,
-    linkedVia: "telegram_booking_lookup_phone_last4",
+    linkedVia: "telegram_booking_lookup_phone_and_reference",
     allowVerifiedCustomerSwitch: true,
     database,
     now,
@@ -489,7 +487,7 @@ async function completeBookingLookup({
     ? { rows: bookingRows }
     : await database.query(
         FIND_BOOKING_DETAILS_SQL,
-        [customer.customer_id || null, customer.lead_id],
+        [null, customer.lead_id],
       );
   await clearTelegramVerificationLimit(chatId, "customer_data", { database });
   const nextAction = "booking_lookup_done";
@@ -500,9 +498,11 @@ async function completeBookingLookup({
     selectedLeadId: customer.lead_id,
     selectedCustomerId: customer.customer_id || null,
     candidateLeadIds: [],
+    candidateLabels: [],
+    candidateCustomerIds: [],
     bookingOptions: [],
-    verificationVersion: 2,
-    verificationMethod: "telegram_booking_lookup_phone_last4",
+    verificationVersion: 3,
+    verificationMethod: "telegram_booking_lookup_phone_and_reference",
   };
   const nextState = createLookupState(currentState, nextAction, nextLookup, now);
   nextState.customerName = customer.customer_name;
@@ -510,7 +510,7 @@ async function completeBookingLookup({
   nextState.verifiedLeadId = customer.lead_id;
   nextState.verifiedUntil = verifiedUntil;
   nextState.customerVerificationVersion = 3;
-  nextState.verificationMethod = "telegram_booking_lookup_phone_last4";
+  nextState.verificationMethod = "telegram_booking_lookup_phone_and_reference";
   const reply = bookings.rows.length === 0
     ? [
         "We verified your details, but no bookings were found under your account. You can contact our team for assistance.",
@@ -541,6 +541,8 @@ export async function advanceTelegramBookingLookup({
   let currentState = state;
   let lookup = currentState.bookingLookup || {
     candidateLeadIds: [],
+    candidateLabels: [],
+    candidateCustomerIds: [],
     selectedLeadId: null,
     selectedCustomerId: null,
     attempts: 0,
@@ -578,14 +580,13 @@ export async function advanceTelegramBookingLookup({
   }
 
   if (
-    action === "booking_lookup_select"
-    || action === "booking_lookup_select_booking"
+    ["booking_lookup_verify", "booking_lookup_contact", "booking_lookup_select_booking"].includes(action)
     || (
-      ["booking_lookup_verify", "booking_lookup_contact", "booking_lookup_reference"].includes(action)
+      ["booking_lookup_select", "booking_lookup_phone", "booking_lookup_reference"].includes(action)
       && (
-        lookup.verificationVersion !== 2
+        lookup.verificationVersion !== 3
         || !Array.isArray(lookup.candidateLeadIds)
-        || (action === "booking_lookup_reference" && !Array.isArray(lookup.bookingOptions))
+        || (action === "booking_lookup_select" && !Array.isArray(lookup.candidateLabels))
       )
     )
   ) {
@@ -619,10 +620,12 @@ export async function advanceTelegramBookingLookup({
       attempts: 0,
       lockedUntil: null,
       candidateLeadIds: [],
+      candidateLabels: [],
+      candidateCustomerIds: [],
       selectedLeadId: null,
       selectedCustomerId: null,
       bookingOptions: [],
-      lastFour: null,
+      phoneVerified: false,
     };
     action = "booking_lookup_name";
   }
@@ -653,13 +656,16 @@ export async function advanceTelegramBookingLookup({
       };
     }
     const result = await database.query(FIND_BOOKING_CUSTOMERS_SQL, [escapedName]);
-    const candidates = result.rows.filter((row) => normalizeTelegramMobileE164(getRegisteredPhone(row)));
+    const candidates = result.rows.filter((row) => getRegisteredPhones(row).length > 0);
     if (result.rows.length === 0) {
       return {
         state: createLookupState(currentState, action, {
           ...lookup,
           candidateLeadIds: [],
+          candidateLabels: [],
+          candidateCustomerIds: [],
           selectedLeadId: null,
+          phoneVerified: false,
           bookingOptions: [],
         }, now),
         reply: TELEGRAM_BOOKING_LOOKUP_NOT_FOUND,
@@ -670,7 +676,9 @@ export async function advanceTelegramBookingLookup({
         state: createLookupState(currentState, action, {
           ...lookup,
           candidateLeadIds: [],
+          candidateLabels: [],
           selectedLeadId: null,
+          phoneVerified: false,
           bookingOptions: [],
         }, now),
         reply: "We found a CRM record, but a registered mobile number is not available for verification. Please contact our team through Live Chat.",
@@ -679,34 +687,82 @@ export async function advanceTelegramBookingLookup({
     const nextLookup = {
       ...lookup,
       candidateLeadIds: candidates.map((candidate) => candidate.lead_id),
-      selectedLeadId: null,
-      selectedCustomerId: null,
+      candidateLabels: candidates.map((candidate) => (
+        `${oneLine(candidate.customer_name, "CRM customer")} — ${oneLine(candidate.record_type, "CRM record")}`
+      )),
+      candidateCustomerIds: candidates.map((candidate) => candidate.customer_id || null),
+      selectedLeadId: candidates.length === 1 ? candidates[0].lead_id : null,
+      selectedCustomerId: candidates.length === 1 ? candidates[0].customer_id || null : null,
       attempts: 0,
       bookingOptions: [],
       lockedUntil: null,
-      verificationVersion: 2,
+      phoneVerified: false,
+      verificationVersion: 3,
     };
+    if (candidates.length > 1) {
+      return {
+        state: createLookupState(currentState, "booking_lookup_select", nextLookup, now),
+        reply: [
+          "We found multiple matching CRM records. Select the correct customer record:",
+          ...nextLookup.candidateLabels.map((label, index) => `${index + 1}. ${label}`),
+          "Enter the number of the correct record.",
+        ].join("\n"),
+        replyMarkup: { remove_keyboard: true },
+      };
+    }
     return {
-      state: createLookupState(currentState, "booking_lookup_verify", nextLookup, now),
+      state: createLookupState(currentState, "booking_lookup_phone", nextLookup, now),
       reply: TELEGRAM_BOOKING_LOOKUP_VERIFY_PROMPT,
     };
   }
 
-  if (["booking_lookup_verify", "booking_lookup_contact", "booking_lookup_reference"].includes(action)) {
-    if (!Array.isArray(lookup.candidateLeadIds) || lookup.candidateLeadIds.length === 0) {
-      const restarted = startTelegramBookingLookup(currentState, now);
+  if (action === "booking_lookup_select") {
+    const selection = Number(String(message || "").trim());
+    if (
+      !Number.isInteger(selection)
+      || selection < 1
+      || selection > lookup.candidateLeadIds.length
+      || lookup.candidateLabels.length !== lookup.candidateLeadIds.length
+    ) {
       return {
-        state: restarted.state,
-        reply: "This booking lookup expired. Please enter the customer name again.",
+        state: createLookupState(currentState, action, lookup, now),
+        reply: "Please enter the number of the CRM customer record you want to verify.",
       };
+    }
+    const index = selection - 1;
+    const selectedLeadId = lookup.candidateLeadIds[index];
+    const selectedCustomerId = lookup.candidateCustomerIds?.[index] || null;
+    const nextLookup = {
+      ...lookup,
+      candidateLeadIds: [selectedLeadId],
+      candidateLabels: [],
+      candidateCustomerIds: [],
+      selectedLeadId,
+      selectedCustomerId,
+      phoneVerified: false,
+      bookingOptions: [],
+    };
+    return {
+      state: createLookupState(currentState, "booking_lookup_phone", nextLookup, now),
+      reply: TELEGRAM_BOOKING_LOOKUP_VERIFY_PROMPT,
+    };
+  }
+
+  if (action === "booking_lookup_phone") {
+    if (
+      !lookup.selectedLeadId
+      || !Array.isArray(lookup.candidateLeadIds)
+      || lookup.candidateLeadIds.length !== 1
+      || lookup.candidateLeadIds[0] !== lookup.selectedLeadId
+    ) {
+      const restarted = startTelegramBookingLookup(currentState, now);
+      return { state: restarted.state, reply: "Please enter the customer name again to restart verification." };
     }
     let limit;
     try {
       limit = await getTelegramVerificationLimit(chatId, "customer_data", { database });
     } catch (error) {
-      if (action === "booking_lookup_reference" && isTransientDatabaseError(error)) {
-        return bookingLookupUnavailable(currentState, error);
-      }
+      if (isTransientDatabaseError(error)) return bookingLookupUnavailable(currentState, error);
       throw error;
     }
     if (limit.lockedUntil && limit.lockedUntil.getTime() > now.getTime()) {
@@ -715,175 +771,137 @@ export async function advanceTelegramBookingLookup({
         reply: "Too many incorrect attempts. Please try again after the 10-minute cooldown or contact our team through Live Chat.",
       };
     }
-    const failAttempt = async (reply, retryAction = action) => {
-      const failure = await recordTelegramVerificationFailure(chatId, "customer_data", {
+    const submittedPhone = normalizeTelegramMobileE164(message);
+    if (!submittedPhone) {
+      return failedBookingVerification({
+        chatId,
+        currentState,
+        lookup,
+        reply: "Please enter a valid registered mobile number.",
         database,
         now,
-        previousAttempts: Number(lookup.attempts || 0),
       });
-      const attemptsLeft = Math.max(0, MAX_VERIFICATION_ATTEMPTS - failure.attempts);
-      if (failure.lockedUntil) {
-        const lockedLookup = {
-          ...lookup,
-          attempts: failure.attempts,
-          lockedUntil: failure.lockedUntil.toISOString(),
-          candidateLeadIds: [],
-          selectedLeadId: null,
-          selectedCustomerId: null,
-          bookingOptions: [],
-          lastFour: null,
-        };
-        return {
-          state: createLookupState(currentState, "booking_lookup_name", lockedLookup, now),
-          reply: "Verification failed. Too many attempts; please try again in 10 minutes or contact our team.",
-        };
-      }
-      const nextLookup = { ...lookup, attempts: failure.attempts };
-      return {
-        state: createLookupState(currentState, retryAction, nextLookup, now),
-        reply: `${reply} ${attemptsLeft} ${attemptsLeft === 1 ? "attempt" : "attempts"} left.`,
-        replyMarkup: { remove_keyboard: true },
-      };
-    };
-
-    if (action === "booking_lookup_verify" || action === "booking_lookup_contact") {
-      const lastFour = String(message || "").trim();
-      if (!/^\d{4}$/.test(lastFour)) {
-        return failAttempt("Please enter exactly 4 numeric digits from your registered mobile number.");
-      }
-      const customerResult = await database.query(FIND_SELECTED_CUSTOMERS_SQL, [lookup.candidateLeadIds]);
-      const matchingLeadIds = customerResult.rows
-        .filter((customer) => getRegisteredPhones(customer).some((phone) => phone.slice(-4) === lastFour))
-        .map((customer) => customer.lead_id);
-      if (!matchingLeadIds.length) {
-        return failAttempt("Those details did not match a CRM record. Please check the last 4 digits.");
-      }
-      const matchedCustomersByCustomer = new Map();
-      for (const leadId of matchingLeadIds) {
-        const customer = customerResult.rows.find((row) => row.lead_id === leadId);
-        if (!customer) continue;
-        const key = customer.customer_id || customer.lead_id;
-        if (!matchedCustomersByCustomer.has(key)) {
-          matchedCustomersByCustomer.set(key, customer);
-        }
-      }
-
-      const matchedCustomers = [...matchedCustomersByCustomer.values()];
-      if (!matchedCustomers.length) {
-        return failAttempt("Those details did not match a CRM record. Please check the last 4 digits.");
-      }
-      const bookingGroups = await Promise.all(matchedCustomers.map(async (customer) => {
-        const result = await database.query(
-          FIND_BOOKING_DETAILS_SQL,
-          [customer.customer_id || null, customer.lead_id],
-        );
-        return { customer, rows: result.rows };
-      }));
-      const bookingOptions = bookingGroups.flatMap(({ customer, rows }) =>
-        rows.map((row) => ({
-          customerId: customer.customer_id || null,
-          leadId: customer.lead_id,
-          bookingReference: String(row.booking_reference || ""),
-          bookingReferenceAliases: Array.isArray(row.booking_reference_aliases)
-            ? row.booking_reference_aliases.filter((reference) => typeof reference === "string")
-            : [],
-        })).filter((option) => option.bookingReference)
+    }
+    try {
+      const customerResult = await database.query(
+        FIND_SELECTED_CUSTOMERS_SQL,
+        [[lookup.selectedLeadId]],
       );
-      const nextLookup = {
-        ...lookup,
-        candidateLeadIds: [...new Set(matchingLeadIds)],
-        lastFour,
-        attempts: 0,
-      };
-
-      if (matchedCustomers.length > 1 || bookingOptions.length > 1) {
-        if (!bookingOptions.length) {
-          return failAttempt(
-            "We couldn't safely identify one CRM customer with a booking. Please contact our team for assistance.",
-            "booking_lookup_name",
-          );
-        }
+      const customer = customerResult.rows.find((row) => (
+        row.lead_id === lookup.selectedLeadId
+        && getRegisteredPhones(row).includes(submittedPhone)
+      ));
+      if (!customer) {
+        return failedBookingVerification({
+          chatId,
+          currentState,
+          lookup,
+          reply: "That mobile number did not match the selected CRM record.",
+          database,
+          now,
+        });
+      }
+      const bookingResult = await database.query(
+        FIND_BOOKING_DETAILS_SQL,
+        [null, customer.lead_id],
+      );
+      if (!bookingResult.rows.length) {
+        await clearTelegramVerificationLimit(chatId, "customer_data", { database });
+        const nextLookup = {
+          ...lookup,
+          selectedCustomerId: customer.customer_id || null,
+          candidateLeadIds: [],
+          candidateLabels: [],
+          phoneVerified: true,
+          bookingOptions: [],
+        };
         return {
-          state: createLookupState(currentState, "booking_lookup_reference", {
-            ...nextLookup,
-            bookingOptions,
-          }, now),
-          reply: TELEGRAM_BOOKING_LOOKUP_REFERENCE_PROMPT,
+          state: createLookupState(currentState, "booking_lookup_done", nextLookup, now),
+          reply: "Your registered mobile number was verified, but no bookings were found for this CRM record. Please contact our team for assistance.",
           replyMarkup: { remove_keyboard: true },
         };
       }
+      const nextLookup = {
+        ...lookup,
+        selectedCustomerId: customer.customer_id || null,
+        phoneVerified: true,
+      };
+      return {
+        state: createLookupState(currentState, "booking_lookup_reference", nextLookup, now),
+        reply: TELEGRAM_BOOKING_LOOKUP_REFERENCE_PROMPT,
+        replyMarkup: { remove_keyboard: true },
+      };
+    } catch (error) {
+      if (isTransientDatabaseError(error)) return bookingLookupUnavailable(currentState, error);
+      throw error;
+    }
+  }
 
-      const group = bookingGroups[0];
-      return completeBookingLookup({
+  if (action === "booking_lookup_reference") {
+    if (!lookup.phoneVerified || !lookup.selectedLeadId) {
+      const restarted = startTelegramBookingLookup(currentState, now);
+      return { state: restarted.state, reply: "Please enter the customer name again to restart verification." };
+    }
+    let limit;
+    try {
+      limit = await getTelegramVerificationLimit(chatId, "customer_data", { database });
+    } catch (error) {
+      if (isTransientDatabaseError(error)) return bookingLookupUnavailable(currentState, error);
+      throw error;
+    }
+    if (limit.lockedUntil && limit.lockedUntil.getTime() > now.getTime()) {
+      return {
+        state: currentState,
+        reply: "Too many incorrect attempts. Please try again after the 10-minute cooldown or contact our team through Live Chat.",
+      };
+    }
+    const reference = String(message || "").trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9-]{1,63}$/.test(reference)) {
+      return failedBookingVerification({
+        chatId,
+        currentState,
+        lookup,
+        reply: "Please enter the Booking ID from your confirmation.",
+        database,
+        now,
+      });
+    }
+    try {
+      const bookingResult = await database.query(
+        FIND_BOOKING_DETAILS_SQL,
+        [null, lookup.selectedLeadId],
+      );
+      const matches = bookingResult.rows.filter((row) => bookingReferenceMatches(row, reference));
+      if (matches.length !== 1) {
+        return failedBookingVerification({
+          chatId,
+          currentState,
+          lookup,
+          reply: "That Booking ID did not match the selected CRM record.",
+          database,
+          now,
+        });
+      }
+      const [booking] = matches;
+      return await completeBookingLookup({
         chatId,
         conversationId,
-        customer: group.customer,
-        bookingRows: group.rows,
-        lookup: nextLookup,
+        customer: {
+          lead_id: lookup.selectedLeadId,
+          customer_id: lookup.selectedCustomerId,
+          customer_name: booking.customer_name,
+        },
+        bookingRows: [booking],
+        lookup,
         currentState,
         identityMetadata,
         database,
         linkIdentity,
         now,
       });
-    }
-
-    if (action === "booking_lookup_reference") {
-      try {
-        const reference = String(message || "").trim().toUpperCase();
-        if (!/^[A-Z0-9][A-Z0-9-]{1,63}$/.test(reference)) {
-          return failAttempt("Please enter the booking reference from your confirmation.");
-        }
-        const matches = lookup.bookingOptions.filter(
-          (option) => bookingReferenceMatches(option, reference),
-        );
-        if (matches.length !== 1) {
-          return failAttempt("That booking reference did not match. Please check it and try again.");
-        };
-        const [option] = matches;
-        const selectedResult = await database.query(
-          FIND_SELECTED_CUSTOMERS_SQL,
-          [[option.leadId]],
-        );
-        const customer = selectedResult.rows.find((row) =>
-          row.lead_id === option.leadId
-          && getRegisteredPhones(row).some((phone) => phone.slice(-4) === lookup.lastFour)
-        );
-        if (!customer) {
-          const restarted = startTelegramBookingLookup(currentState, now);
-          return {
-            state: restarted.state,
-            reply: "Those CRM details changed during verification. Please start again with your registered name.",
-          };
-        }
-        const bookingResult = await database.query(
-          FIND_BOOKING_DETAILS_SQL,
-          [customer.customer_id || null, customer.lead_id],
-        );
-        const booking = bookingResult.rows.find(
-          (row) => bookingReferenceMatches(row, reference),
-        );
-        if (!booking) {
-          return failAttempt("That booking reference did not match. Please check it and try again.");
-        }
-        return await completeBookingLookup({
-          chatId,
-          conversationId,
-          customer,
-          bookingRows: [booking],
-          lookup,
-          currentState,
-          identityMetadata,
-          database,
-          linkIdentity,
-          now,
-        });
-      } catch (error) {
-        if (isTransientDatabaseError(error)) {
-          return bookingLookupUnavailable(currentState, error);
-        }
-        throw error;
-      }
+    } catch (error) {
+      if (isTransientDatabaseError(error)) return bookingLookupUnavailable(currentState, error);
+      throw error;
     }
   }
 

@@ -1470,6 +1470,8 @@ export async function postTelegramWebhook(request, response) {
           "ask_phone",
           "booking_lookup_verify",
           "booking_lookup_contact",
+          "booking_lookup_select",
+          "booking_lookup_phone",
           "booking_lookup_reference",
         ].includes(storedTelegramState.pendingAction)
       )

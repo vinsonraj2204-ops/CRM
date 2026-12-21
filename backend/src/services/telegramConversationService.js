@@ -4,8 +4,10 @@ import { HttpError } from "../errors.js";
 import { stableConversationId } from "./conversationIdentity.js";
 import {
   createSiteVisit,
+  getSiteVisitEmailDetails,
   updateSiteVisit,
 } from "./siteVisitService.js";
+import { submitSiteVisitConfirmationEmail } from "./channelService.js";
 import { getProperty, listProperties } from "./propertyService.js";
 import { recordActivity } from "./activityService.js";
 import { startTelegramBookingLookup } from "./telegramBookingLookupService.js";
@@ -420,7 +422,12 @@ export function formatTelegramSiteVisits(visits) {
 export function isTelegramCustomerVerificationActive(state, now = new Date()) {
   const expiresAt = Date.parse(state?.verifiedUntil || "");
   return state?.customerVerificationVersion === 3
-    && ["full_mobile_number", "telegram_contact", "telegram_booking_lookup_phone_last4"].includes(state?.verificationMethod)
+    && [
+      "full_mobile_number",
+      "telegram_contact",
+      "telegram_booking_lookup_phone_last4",
+      "telegram_booking_lookup_phone_and_reference",
+    ].includes(state?.verificationMethod)
     && Boolean(state?.verifiedLeadId)
     && Number.isFinite(expiresAt)
     && expiresAt > now.getTime();
@@ -832,6 +839,8 @@ async function createTelegramBookingOutcome({
   draft,
   database,
   createVisit,
+  getEmailDetails,
+  submitBookingEmail,
 }) {
   const lead = state.leadId ? await getTelegramLeadById(state.leadId, { database }) : null;
   if (!lead) throw new HttpError(404, "Verified CRM customer record was not found.", "TELEGRAM_LEAD_NOT_FOUND");
@@ -885,6 +894,18 @@ async function createTelegramBookingOutcome({
     };
   }
 
+  let emailCommunication;
+  try {
+    const emailVisit = await getEmailDetails(visit.id, database);
+    if (!emailVisit) throw new Error("Saved Telegram booking could not be loaded for email submission.");
+    emailCommunication = await submitBookingEmail(emailVisit, { database });
+  } catch (error) {
+    console.error("Telegram site-visit confirmation email could not be dispatched.", {
+      errorCode: error?.code || error?.name || "EMAIL_DELIVERY_FAILED",
+    });
+    emailCommunication = { status: "Failed", submittedAt: null };
+  }
+
   const nextState = stateWithAction(state, null, {
     bookingDraft: null,
     selectedPropertyId: null,
@@ -905,6 +926,9 @@ async function createTelegramBookingOutcome({
       `Booking ID: ${visit.reference}`,
       `Status: ${visit.status}`,
       "Our property team will contact you when the request is confirmed.",
+      ...(emailCommunication?.status === "Submitted"
+        ? ["The confirmation email was accepted by our email provider."]
+        : ["We could not submit the confirmation email. Our team can provide assistance."]),
     ].join("\n"),
     requirements: { telegram_search_state: nextState },
     state: nextState,
@@ -987,6 +1011,8 @@ export async function advanceTelegramPendingAction({
   contactPhone = null,
   database = pool,
   createVisit = createSiteVisit,
+  getEmailDetails = getSiteVisitEmailDetails,
+  submitBookingEmail = submitSiteVisitConfirmationEmail,
   verifyPhone = verifyTelegramCustomerPhone,
   linkIdentity = linkTelegramIdentityToLead,
   now = new Date(),
@@ -1593,6 +1619,8 @@ export async function advanceTelegramPendingAction({
           draft: nextDraft,
           database,
           createVisit,
+          getEmailDetails,
+          submitBookingEmail,
         }),
       };
     }
@@ -1793,6 +1821,8 @@ export async function advanceTelegramPendingAction({
         draft: bookingState.bookingDraft,
         database,
         createVisit,
+        getEmailDetails,
+        submitBookingEmail,
       }),
     };
   }

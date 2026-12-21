@@ -230,37 +230,21 @@ export async function getDashboardOverview({ database = pool } = {}) {
          (SELECT COALESCE(SUM(amount), 0) FROM deals WHERE archived_at IS NULL AND stage IN ('Closed Won', 'Won')) AS closed_won_value`,
     ),
     database.query(
-      `WITH latest_deals AS (
-         SELECT DISTINCT ON (lead_id) lead_id, stage
-         FROM deals
-         WHERE archived_at IS NULL
-         ORDER BY lead_id, updated_at DESC, created_at DESC, id DESC
-       ),
-       classified_leads AS (
+      `WITH mapped_deals AS (
          SELECT CASE
-           WHEN l.status IN ('Closed Won', 'Converted') OR d.stage IN ('Closed Won', 'Won') THEN 'Won'
-           WHEN l.status = 'Lost' OR d.stage = 'Lost' THEN NULL
-           WHEN EXISTS (
-             SELECT 1 FROM property_reservations r
-             WHERE r.lead_id = l.id AND r.status IN ('Pending', 'Reserved', 'Payment Pending', 'Confirmed')
-           ) OR (
-             (l.status = 'Booked' OR d.stage = 'Booked')
-             AND NOT EXISTS (SELECT 1 FROM property_reservations r WHERE r.lead_id = l.id)
-           ) THEN 'Property booked'
-           WHEN l.status = 'Negotiation' OR d.stage = 'Negotiation' THEN 'Negotiation'
-           WHEN d.stage = 'Proposal' THEN 'Proposal'
-           WHEN l.status IN ('Site Visit', 'Site Visit Scheduled') OR d.stage = 'Site Visit' OR EXISTS (
-             SELECT 1 FROM site_visits v
-             WHERE v.lead_id = l.id AND v.status NOT IN ('Cancelled')
-           ) THEN 'Site visit'
-           WHEN l.status IN ('New', 'Contacted', 'Qualified') OR d.stage IN ('New', 'Qualified') THEN 'New opportunities'
+           WHEN LOWER(BTRIM(stage)) IN ('closed won', 'won') THEN 'Won'
+           WHEN LOWER(BTRIM(stage)) IN ('booked', 'property booked') THEN 'Property booked'
+           WHEN LOWER(BTRIM(stage)) = 'negotiation' THEN 'Negotiation'
+           WHEN LOWER(BTRIM(stage)) = 'proposal' THEN 'Proposal'
+           WHEN LOWER(BTRIM(stage)) IN ('site visit', 'site visit scheduled') THEN 'Site visit'
+           WHEN LOWER(BTRIM(stage)) IN ('new', 'contacted', 'qualified') THEN 'New opportunities'
            ELSE NULL
          END AS stage
-         FROM leads l
-         LEFT JOIN latest_deals d ON d.lead_id = l.id
+         FROM deals
+         WHERE archived_at IS NULL
        )
        SELECT stage, COUNT(*)::int AS count
-       FROM classified_leads
+       FROM mapped_deals
        WHERE stage IS NOT NULL
        GROUP BY stage`,
     ),
@@ -275,7 +259,8 @@ export async function getDashboardOverview({ database = pool } = {}) {
        JOIN leads l ON l.id = v.lead_id
        LEFT JOIN properties p ON p.id = v.property_id
        LEFT JOIN users assigned ON assigned.id = v.assigned_to
-       WHERE v.starts_at >= NOW() AND v.status NOT IN ('Cancelled', 'Completed')
+       WHERE v.starts_at >= NOW()
+         AND LOWER(BTRIM(COALESCE(v.status, ''))) NOT IN ('cancelled', 'completed')
        ORDER BY v.starts_at ASC, v.id
        LIMIT 5`,
     ),

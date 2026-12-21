@@ -36,12 +36,14 @@ if ([smtpHost, smtpPort, smtpUser, smtpPassword, smtpFrom, smtpFromName, smtpFro
 if (smtpConfigured && (!Number.isInteger(Number(smtpPort)) || Number(smtpPort) < 1 || Number(smtpPort) > 65535)) {
   throw new Error("SMTP_PORT must be a valid TCP port.");
 }
-const smtpSecure = process.env.SMTP_SECURE === "true";
+const smtpSecure = process.env.SMTP_SECURE === undefined
+  ? Number(smtpPort) === 465
+  : process.env.SMTP_SECURE === "true";
 const smtpRequireTls = process.env.SMTP_REQUIRE_TLS === undefined
   ? Number(smtpPort) === 587 && !smtpSecure
   : process.env.SMTP_REQUIRE_TLS === "true";
-const smtpBookingFrom = {
-  name: smtpFromName || "HAVEN AI Agent",
+const smtpBookingFrom = smtpFrom || {
+  name: smtpFromName || "ShinecoreX | HAVEN AI Agent",
   address: smtpFromEmail || smtpUser,
 };
 const gmailInbox = {

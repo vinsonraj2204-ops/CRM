@@ -25,14 +25,46 @@ export async function getSiteVisits(request, response) {
   response.json({ success: true, data: await listSiteVisits(request.query) });
 }
 
-export async function postSiteVisit(request, response) {
-  const visit = await createSiteVisit(request.body, {
+export async function postSiteVisit(request, response, dependencies = {}) {
+  const database = dependencies.database || pool;
+  const createVisit = dependencies.createVisit || createSiteVisit;
+  const readVisit = dependencies.getVisit || getSiteVisitEmailDetails;
+  const submitEmail = dependencies.submitEmail || submitSiteVisitConfirmationEmail;
+  const visit = await createVisit(request.body, {
     actorId: request.auth.user.id,
     allowCustomerWideLookup: true,
+    database,
   });
-  if (!visit.duplicate) await dispatchSiteVisitNotifications(visit.lead_id, visit.id);
+  if (!visit.duplicate) {
+    try {
+      await (dependencies.dispatchNotifications || dispatchSiteVisitNotifications)(visit.lead_id, visit.id);
+    } catch (error) {
+      console.error("Site-visit notifications could not be dispatched.", {
+        errorCode: error?.code || error?.name || "NOTIFICATION_DELIVERY_FAILED",
+      });
+    }
+  }
+  let emailCommunication;
+  if (!visit.duplicate) {
+    try {
+      const emailVisit = await readVisit(visit.id, database);
+      if (!emailVisit) throw new Error("Saved site visit could not be loaded for email submission.");
+      emailCommunication = await submitEmail(emailVisit, {
+        database,
+        smtp: Object.hasOwn(dependencies, "smtp") ? dependencies.smtp : config.smtp,
+      });
+    } catch (error) {
+      console.error("Site-visit confirmation email could not be dispatched.", {
+        errorCode: error?.code || error?.name || "EMAIL_DELIVERY_FAILED",
+      });
+      emailCommunication = { status: "Failed", submittedAt: null };
+    }
+  }
   const { bookingAccessToken: _accessToken, ...safeVisit } = visit;
-  response.status(visit.duplicate ? 200 : 201).json({ success: true, data: safeVisit });
+  response.status(visit.duplicate ? 200 : 201).json({
+    success: true,
+    data: { ...safeVisit, ...(emailCommunication ? { emailCommunication } : {}) },
+  });
 }
 
 export async function patchSiteVisit(request, response, dependencies = {}) {
