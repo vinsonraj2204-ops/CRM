@@ -67,6 +67,13 @@ for (const name of ["TELEGRAM_WEBHOOK_SECRET", "EMAIL_WEBHOOK_SECRET"]) {
   if (secret && secret.length < 32) throw new Error(`${name} must be at least 32 characters.`);
 }
 
+const developmentCorsOrigins = process.env.NODE_ENV === "production" ? [] : [
+  "http://localhost:5173",
+  "http://localhost:5174",
+  "http://127.0.0.1:5173",
+  "http://127.0.0.1:5174",
+];
+
 export const config = Object.freeze({
   port: Number(process.env.PORT || 4000),
   databaseUrl: required("DATABASE_URL"),
@@ -93,10 +100,7 @@ export const config = Object.freeze({
   emailWebhookSecret: process.env.EMAIL_WEBHOOK_SECRET?.trim() || "",
   aiAgentBaseUrl: process.env.AI_AGENT_BASE_URL?.trim().replace(/\/+$/, "") || "",
   corsOrigins: [
-    "http://localhost:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:5174",
+    ...developmentCorsOrigins,
     ...(process.env.CORS_ORIGINS || "").split(",").map((origin) => origin.trim()).filter(Boolean),
   ],
 });

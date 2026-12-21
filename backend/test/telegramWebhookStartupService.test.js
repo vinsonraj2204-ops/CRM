@@ -8,6 +8,57 @@ process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-integration-secret-that-is-at-l
 
 const { createTelegramWebhookSupervisor } = await import("../src/services/telegramWebhookStartupService.js");
 
+test("production Telegram startup stays disabled when no public webhook URL is configured", () => {
+  let requestCount = 0;
+  let spawnCount = 0;
+  const supervisor = createTelegramWebhookSupervisor({
+    production: true,
+    publicWebhookUrl: "",
+    fetchImpl: async () => {
+      requestCount += 1;
+      return new Response("{}", { status: 200 });
+    },
+    spawnImpl: () => {
+      spawnCount += 1;
+      throw new Error("Production must not start ngrok.");
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  supervisor.start();
+
+  assert.equal(requestCount, 0);
+  assert.equal(spawnCount, 0);
+  supervisor.stop();
+});
+
+test("production Telegram startup registers the configured public URL without ngrok", async () => {
+  const registeredUrls = [];
+  let ngrokLookups = 0;
+  const supervisor = createTelegramWebhookSupervisor({
+    port: 4000,
+    production: true,
+    publicWebhookUrl: "https://shinecorex-api.onrender.com/api/webhooks/telegram",
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/api/health")) return new Response("{}", { status: 200 });
+      ngrokLookups += 1;
+      throw new Error("Production must not probe a local ngrok agent.");
+    },
+    registerWebhook: async (url) => {
+      registeredUrls.push(url);
+      return { registered: true, changed: false, pending_update_count: 0, last_error: null };
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  });
+
+  const result = await supervisor.runOnce();
+
+  assert.equal(result.status, "ready");
+  assert.deepEqual(registeredUrls, ["https://shinecorex-api.onrender.com/api/webhooks/telegram"]);
+  assert.equal(ngrokLookups, 0);
+  supervisor.stop();
+});
+
 test("Telegram startup uses the HTTPS ngrok URL targeting the CRM port", async () => {
   const registeredUrls = [];
   const supervisor = createTelegramWebhookSupervisor({

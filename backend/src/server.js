@@ -45,8 +45,8 @@ io.on("connection", (socket) => {
 });
 setNotificationSocketServer(io);
 
-server.listen(config.port, () => {
-  console.log(`ShinecoreX API listening on http://localhost:${config.port}`);
+server.listen(config.port, "0.0.0.0", () => {
+  console.log(`ShinecoreX API listening on port ${config.port}`);
   telegramWebhookSupervisor.start();
 });
 

@@ -46,6 +46,38 @@ The existing React/Vite CRM frontend runs independently on port `5173`. Its Expr
 
    Greetings and unrelated messages are handled without property searches; property searches use explicitly supplied, chat-scoped filters and currently available Chennai CRM inventory. Available demo listings are labeled as demo, and other cities are not included in assistant results. Search replies list up to five properties with title, locality, price, bedrooms, type, and ID, then ask a follow-up; location-only searches run without a budget and then ask for one. Generic browse requests return listings without adding a location filter. Locality filters are validated against database locality/city values; filler words and numbered options are not treated as locations. Numbered replies such as `Option 1` show details for the corresponding recent result. Filters reset on `/start`, `reset`, `start over`, after 30 minutes idle, or when a new search begins; budget and other filter values persist only after a successful inventory query. `/properties`, `/search`, `/location`, and `/budget` support browsing and filtering; `/property <ID or code>` requests details. `/book` starts or guides a booking: it uses the selected property, asks the customer to choose from recent results, or shows up to five available listings. `/book <ID or code>` selects a property directly. The booking flow asks for the customer's name before the visit date, then collects date/time, confirms the summary, and reuses a saved/shared phone or asks for one before creating the CRM visit. `/bookings` and `/myvisits` list visits, `/mybookings` shows all bookings for a linked CRM customer or starts name/phone verification, `/visit` shows the next visit, and `/reschedule` or `/cancel <visit reference>` updates an existing visit after confirmation. `/cancel` without a reference clears only the pending chat flow. Global messages such as `book another property`, `change visit`, `start over`, `menu`, and `cancel` are handled before the active booking slot. Site visits appear newest-first on the existing Bookings page with a booking-source badge and refresh automatically every 15 seconds. CRM status/date updates are queued idempotently for customer Telegram notification, and assigned employees receive the existing in-CRM notification. The CRM uses three-second notification polling; Telegram handoffs show a toast, play the notification sound once after browser audio is unlocked, and open the exact conversation channel. Property reservations remain a separate workflow; their existing Telegram confirmation is sent after the reservation status transitions to `Confirmed`.
 
+## Vercel + Render deployment
+
+The repository root is the Vite/React frontend; the Express API is in `backend`. The API uses PostgreSQL through `pg` and the existing 42 numbered SQL migrations. There is no Prisma dependency, schema, or migration history in this project, so deployment must continue using the existing SQL migration runner.
+
+### Vercel frontend
+
+- Root directory: repository root (`.`).
+- Install command: `npm ci`.
+- Build command: `npm run build`.
+- Output directory: `dist`.
+- Set the Vercel build environment variable `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
+- `vercel.json` sends SPA navigation to `index.html`; the Express API is not deployed on Vercel.
+- The frontend root `.env.example` contains only this public API URL setting. Do not put backend secrets in `VITE_*` variables.
+
+### Render API
+
+- Create a Node web service from this repository with root directory `backend`.
+- Build command: `npm ci`.
+- Start command: `npm start`.
+- Health check path: `/api/health` (the existing endpoint checks PostgreSQL with `SELECT 1`).
+- `render.yaml` uses the existing PostgreSQL through `DATABASE_URL`; it does not provision or reset a database. Set the existing database's Render-reachable connection URL in the Render dashboard, with SSL required where the provider requires it.
+- Render supplies `PORT`; the server binds to `0.0.0.0`.
+- Set `CORS_ORIGINS` to the exact Vercel production origin(s), comma-separated, without paths or trailing slashes. Production does not allow the development localhost origins.
+- Required private backend variables: `DATABASE_URL`, `JWT_SECRET` (at least 32 characters), `CRM_INTEGRATION_TOKEN` (at least 32 characters), and `CORS_ORIGINS`. `NODE_ENV=production` is set in `render.yaml`.
+- Set `TELEGRAM_WEBHOOK_URL` to `https://<your-render-service>.onrender.com/api/webhooks/telegram` when Telegram is enabled. Production registers this public URL directly and does not try to launch a local ngrok tunnel.
+- Configure SMTP, email-webhook, Telegram, Gmail OAuth, and the Website Agent variables only when those existing integrations are enabled. Keep every secret in Render's environment settings.
+- Leave `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_DISPLAY_NAME`, and `BOOTSTRAP_ADMIN_PASSWORD` unset for a database that already has an active verified administrator. These variables are only for initial bootstrap on a database with no active verified administrator.
+
+`npm start` runs the existing pending SQL migrations before starting the API. Before the first production start against the existing database, take and verify a PostgreSQL backup and review pending migration files. The migration runner applies numbered SQL files transactionally and records versions; do not run `prisma db push`, reset, or drop the production database. After deployment, verify `https://<your-render-service>.onrender.com/api/health` before testing authenticated CRM workflows.
+
+The checked-in Render manifest uses `sync: false` for private values; enter them in the Render dashboard. Configure `VITE_API_URL` in the Vercel dashboard. The actual Vercel domain and production database credentials are deployment-specific and are intentionally not committed.
+
 ## Haven demo inventory
 
 After both backend `.env` files have the same server-side `CRM_INTEGRATION_TOKEN`, set `AI_AGENT_BASE_URL=http://localhost:8000` in the CRM backend and run:

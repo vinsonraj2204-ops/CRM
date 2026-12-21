@@ -23,6 +23,8 @@ function tunnelTargetsPort(tunnel, port) {
 
 export function createTelegramWebhookSupervisor({
   port = config.port,
+  production = process.env.NODE_ENV === "production",
+  publicWebhookUrl = production ? config.telegramWebhookUrl : "",
   executable = process.env.NGROK_EXECUTABLE?.trim() || "ngrok",
   apiUrl = process.env.NGROK_API_URL?.trim() || "http://127.0.0.1:4040/api/tunnels",
   fetchImpl = globalThis.fetch,
@@ -144,16 +146,19 @@ export function createTelegramWebhookSupervisor({
       }
       if (!health.ok) throw codedError("TELEGRAM_BACKEND_NOT_READY", health.status);
 
-      const tunnel = await getPublicUrl();
-      if (!tunnel.apiAvailable) {
-        startNgrok();
-        throw codedError("NGROK_TUNNEL_STARTING");
+      let callbackUrl = publicWebhookUrl.trim().replace(/\/+$/, "");
+      if (!callbackUrl) {
+        const tunnel = await getPublicUrl();
+        if (!tunnel.apiAvailable) {
+          startNgrok();
+          throw codedError("NGROK_TUNNEL_STARTING");
+        }
+        if (!tunnel.publicUrl) {
+          await createNgrokTunnel();
+          throw codedError("NGROK_TUNNEL_STARTING");
+        }
+        callbackUrl = new URL(webhookPath, tunnel.publicUrl).toString();
       }
-      if (!tunnel.publicUrl) {
-        await createNgrokTunnel();
-        throw codedError("NGROK_TUNNEL_STARTING");
-      }
-      const callbackUrl = new URL(webhookPath, tunnel.publicUrl).toString();
       const result = await registerWebhook(callbackUrl);
       if (result.last_error) {
         logger.warn("Telegram reports a webhook delivery error.", {
@@ -208,6 +213,12 @@ export function createTelegramWebhookSupervisor({
 
   function start() {
     if (!stopped) return;
+    if (production && !publicWebhookUrl.trim()) {
+      logger.warn("Telegram webhook supervisor is disabled in production until TELEGRAM_WEBHOOK_URL is configured.", {
+        errorCode: "TELEGRAM_WEBHOOK_URL_NOT_CONFIGURED",
+      });
+      return;
+    }
     stopped = false;
     void cycle();
   }

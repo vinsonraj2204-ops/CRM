@@ -632,8 +632,18 @@ export type CrmNotification = {
   property_image: string | null;
 };
 
-const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/$/, "");
+const API_BASE = (
+  import.meta.env.VITE_API_URL?.trim()
+  || (import.meta.env.DEV ? "http://localhost:4000/api" : "")
+).replace(/\/+$/, "");
 const TOKEN_KEY = "shinecorex.access-token";
+
+function getApiBase() {
+  if (!API_BASE) {
+    throw new Error("VITE_API_URL is not configured. Set it to the deployed ShinecoreX CRM API URL.");
+  }
+  return API_BASE;
+}
 
 export function getAccessToken() {
   return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
@@ -692,7 +702,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   if (token) headers.set("Authorization", `Bearer ${token}`);
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, headers });
+    response = await fetch(`${getApiBase()}${path}`, { ...options, headers });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new Error("The request was cancelled or timed out.");
@@ -1189,7 +1199,7 @@ export function markEmailMessageRead(conversationId: string, messageId: string) 
 }
 
 export function getApiOrigin() {
-  return new URL(API_BASE).origin;
+  return new URL(getApiBase()).origin;
 }
 
 export function retryEmailMessage(id: string) {
@@ -1214,7 +1224,7 @@ export async function downloadTelegramAttachment(id: string, messageId: string, 
   const token = getAccessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(
-    `${API_BASE}/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/attachments/${index}`,
+    `${getApiBase()}/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/attachments/${index}`,
     { headers },
   );
   if (!response.ok) {
