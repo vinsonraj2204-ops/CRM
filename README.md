@@ -53,8 +53,8 @@ The repository root is the Vite/React frontend; the Express API is in `backend`.
 ### Vercel frontend
 
 - Root directory: repository root (`.`).
-- Install command: `npm ci`.
-- Build command: `npm run build`.
+- Install command: `pnpm install --frozen-lockfile` (uses the committed `pnpm-lock.yaml`).
+- Build command: `pnpm run build`.
 - Output directory: `dist`.
 - Set the Vercel build environment variable `VITE_API_URL` to `https://<your-render-service>.onrender.com/api`.
 - `vercel.json` sends SPA navigation to `index.html`; the Express API is not deployed on Vercel.
