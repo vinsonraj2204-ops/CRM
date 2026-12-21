@@ -11,7 +11,7 @@ import {
 } from "./conversationMessages";
 import { NotificationSoundManager } from "./notificationSoundManager";
 
-import notificationSoundPath from "./assets/notification.wav";
+import notificationSoundPath from "./assets/notification.mp3";
 
 type Page =
   | "Dashboard"
