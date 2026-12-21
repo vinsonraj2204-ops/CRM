@@ -5497,6 +5497,18 @@ function App() {
 
   useEffect(() => {
     const audio = new Audio(notificationSoundSource);
+    const audioLoadFailure = () => {
+      const mediaError = audio.error;
+      const detail = mediaError
+        ? ` (browser media error ${mediaError.code}${mediaError.message ? `: ${mediaError.message}` : ""})`
+        : "";
+      const error = new Error(`The notification sound file failed to load${detail}.`);
+      console.error("CRM notification audio failed to load.", {
+        mediaErrorCode: mediaError?.code ?? null,
+        mediaErrorMessage: mediaError?.message ?? null,
+      });
+      return error;
+    };
     const soundManager = new NotificationSoundManager(audio, {
       onError: (error) => {
         console.error("Could not play CRM notification sound.", error);
@@ -5514,7 +5526,7 @@ function App() {
       soundManager.stop();
       soundManager.setReady(false);
       setSoundReady(false);
-      setSoundError("The notification sound file could not be loaded.");
+      setSoundError(audioLoadFailure().message);
     };
     audio.preload = "auto";
     audio.addEventListener("canplaythrough", markLoaded);
@@ -5719,7 +5731,7 @@ function App() {
                 };
                 const failed = () => {
                   cleanup();
-                  reject(new Error("The notification sound file failed to load."));
+                  reject(audioLoadFailure());
                 };
                 const cleanup = () => {
                   audio.removeEventListener("canplay", loaded);
@@ -5760,7 +5772,7 @@ function App() {
       console.error("Could not initialize CRM notification audio.",error);
       setSoundReady(false);
       setSoundError(error instanceof Error && error.message.includes("load")
-        ? "The notification sound could not be loaded."
+        ? error.message
         : "Audio is blocked or unavailable. Interact with this page and try enabling sound again.");
     }
   };
