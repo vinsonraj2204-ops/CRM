@@ -88,7 +88,7 @@ npm run db:migrate
 npm run db:import-haven-demos
 ```
 
-The importer reads Haven's inventory API and upserts only the 50 records marked as Haven demos, using their property codes. CRM stores them with `is_demo=true` and `demo_source=haven_seed`; the unique property-code index makes reruns safe. Haven's agent inventory endpoint excludes demo-marked CRM copies so the local Haven demos remain visible once and are never presented as live CRM listings.
+The importer reads Haven's inventory API and inserts only missing records among the 50 properties marked as Haven demos, using their property codes. Existing property codes are skipped without changing their records. CRM stores inserted records with `is_demo=true` and `demo_source=haven_seed`; the unique property-code index makes reruns safe. The importer writes only to `properties`, not to leads or bookings. Haven's agent inventory endpoint excludes demo-marked CRM copies so the local Haven demos remain visible once and are never presented as live CRM listings.
 
 The cleanup command is intentionally guarded and was not run during the import:
 
@@ -117,4 +117,4 @@ It targets only rows marked as Haven demos from `haven_seed` and refuses removal
 - Configuration-driven email and Telegram inbound webhooks plus SMTP and Bot API replies. External delivery requires SMTP credentials and publicly reachable HTTPS webhooks.
 - Exact CORS allowlist for the local CRM and Agent frontends.
 
-The CRM database does not seed sample properties, leads, or deals. Haven's 50 illustrative demo properties can be explicitly imported with the guarded, idempotent command above; demo records remain marked, are excluded from Haven's live CRM inventory endpoint, and cannot be linked to deals. Google Sheets sync and user invitation/management are not implemented in this backend yet.
+The CRM database does not seed sample properties, leads, or deals. Haven's 50 illustrative demo properties can be explicitly imported with the guarded, insert-only command above; existing property codes are skipped, demo records remain marked, are excluded from Haven's live CRM inventory endpoint, and cannot be linked to deals. Google Sheets sync and user invitation/management are not implemented in this backend yet.

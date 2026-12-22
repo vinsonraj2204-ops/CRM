@@ -4,7 +4,7 @@ import { pool } from "../src/db/pool.js";
 
 const expectedDemoCount = 50;
 const demoSource = "haven_seed";
-const upsertProperty = `
+const insertMissingProperty = `
   INSERT INTO public.properties (
     id, property_code, is_demo, demo_source, name, property_type, transaction_type,
     location, city, full_address, price, bhk, bedrooms, bathrooms, square_feet,
@@ -14,27 +14,7 @@ const upsertProperty = `
     $15, $16::jsonb, $17::jsonb, $18, $19
   )
   ON CONFLICT (property_code) WHERE property_code IS NOT NULL
-  DO UPDATE SET
-    is_demo = TRUE,
-    demo_source = EXCLUDED.demo_source,
-    name = EXCLUDED.name,
-    property_type = EXCLUDED.property_type,
-    transaction_type = EXCLUDED.transaction_type,
-    location = EXCLUDED.location,
-    city = EXCLUDED.city,
-    full_address = EXCLUDED.full_address,
-    price = EXCLUDED.price,
-    bhk = EXCLUDED.bhk,
-    bedrooms = EXCLUDED.bedrooms,
-    bathrooms = EXCLUDED.bathrooms,
-    square_feet = EXCLUDED.square_feet,
-    description = EXCLUDED.description,
-    amenities = EXCLUDED.amenities,
-    images = EXCLUDED.images,
-    furnishing = EXCLUDED.furnishing,
-    availability = EXCLUDED.availability,
-    updated_at = NOW()
-  WHERE properties.is_demo IS TRUE AND properties.demo_source = '${demoSource}'
+  DO NOTHING
   RETURNING property_code
 `;
 
@@ -113,8 +93,10 @@ async function importDemoProperties() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const insertedCodes = [];
+    const skippedCodes = [];
     for (const property of demoProperties) {
-      const result = await client.query(upsertProperty, [
+      const result = await client.query(insertMissingProperty, [
         randomUUID(),
         property.id,
         demoSource,
@@ -135,12 +117,11 @@ async function importDemoProperties() {
         property.furnishing || "Unfurnished",
         property.availability,
       ]);
-      if (result.rowCount !== 1) {
-        throw new Error(`Property code ${property.id} already belongs to a non-Haven or non-demo record.`);
-      }
+      (result.rowCount === 1 ? insertedCodes : skippedCodes).push(property.id);
     }
     await client.query("COMMIT");
-    console.log(`Imported ${demoProperties.length} Haven demo properties by property code.`);
+    console.log(`Inserted ${insertedCodes.length} missing Haven demo properties; skipped ${skippedCodes.length} existing property codes.`);
+    if (skippedCodes.length) console.log(`Skipped existing property codes: ${skippedCodes.join(", ")}`);
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
