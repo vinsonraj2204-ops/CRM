@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { withTelegramVerificationLimits } from "./helpers/telegramVerificationLimitMock.js";
 
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
@@ -15,6 +16,10 @@ const {
 } = await import("../src/services/telegramBookingLookupService.js");
 
 const now = new Date("2026-06-15T12:00:00.000Z");
+const bookingLookupSchemaMigration = await readFile(
+  new URL("../migrations/044_telegram_booking_lookup_schema.sql", import.meta.url),
+  "utf8",
+);
 const leadId = "76c4c6a9-9b15-4f2e-bec0-3bd85af7727e";
 const secondLeadId = "23c4c6a9-9b15-4f2e-bec0-3bd85af7727e";
 const customer = {
@@ -289,6 +294,90 @@ test("Booking ID aliases are matched only against the selected lead's CRM bookin
   assert.match(bookingQuery, /JOIN leads l ON l\.id = v\.lead_id/);
   assert.match(bookingQuery, /LEFT JOIN properties p ON p\.id = v\.property_id/);
   assert.doesNotMatch(verified.reply, /Property ID:|PROP-001/);
+});
+
+test("site visit, legacy, reservation and deal Booking IDs all resolve for the selected lead", async () => {
+  const bookings = [
+    { booking_reference: "SV-BOOKING-001", booking_reference_aliases: ["SCX-BOOKING-001"], property_name: "Visit property" },
+    { booking_reference: "PR-BOOKING-002", booking_reference_aliases: [], property_name: "Reservation property" },
+    { booking_reference: "DEAL-BOOKING-003", booking_reference_aliases: [], property_name: "Deal property" },
+  ];
+  const cases = [
+    { input: "SV-BOOKING-001", expectedReference: "SV-BOOKING-001", expectedProperty: "Visit property" },
+    { input: "SCX-BOOKING-001", expectedReference: "SV-BOOKING-001", expectedProperty: "Visit property" },
+    { input: "PR-BOOKING-002", expectedReference: "PR-BOOKING-002", expectedProperty: "Reservation property" },
+    { input: "DEAL-BOOKING-003", expectedReference: "DEAL-BOOKING-003", expectedProperty: "Deal property" },
+  ];
+
+  for (const testCase of cases) {
+    const database = databaseWith({
+      candidates: [{ ...customer, record_type: "Customer record" }],
+      selectedCustomers: [customer],
+      bookings: bookings.map((item, index) => ({
+        ...booking,
+        ...item,
+        booking_date: `2026-06-${String(10 + index).padStart(2, "0")}T09:00:00.000Z`,
+      })),
+    });
+    const named = await enterName(startTelegramBookingLookup({}, now).state, database);
+    const phone = await enterPhone(named.state, database);
+    const result = await enterBookingId(phone.state, database, testCase.input);
+
+    assert.equal(result.state.pendingAction, "booking_lookup_done", testCase.input);
+    assert.match(result.reply, /Verification: Successful/, testCase.input);
+    assert.match(result.reply, new RegExp(`Booking ID: ${testCase.expectedReference}`), testCase.input);
+    assert.match(result.reply, new RegExp(`Property: ${testCase.expectedProperty}`), testCase.input);
+  }
+});
+
+test("booking lookup migration repairs deal columns required by every booking ID query", () => {
+  for (const column of ["site_visit_id", "reservation_id", "archived_at", "customer_name", "property_name"]) {
+    assert.match(
+      bookingLookupSchemaMigration,
+      new RegExp(`ADD COLUMN IF NOT EXISTS ${column}\\b`),
+    );
+  }
+  assert.match(bookingLookupSchemaMigration, /ALTER COLUMN lead_id DROP NOT NULL/);
+  assert.match(bookingLookupSchemaMigration, /ALTER COLUMN property_id DROP NOT NULL/);
+});
+
+test("Booking ID query failures log the safe database error and remain retryable", async () => {
+  const baseDatabase = databaseWith({
+    candidates: [{ ...customer, record_type: "Customer record" }],
+    selectedCustomers: [customer],
+    bookings: [booking],
+  });
+  let bookingQueries = 0;
+  const database = {
+    async query(statement, values = []) {
+      if (statement.includes("WITH booking_records AS") && ++bookingQueries === 2) {
+        throw Object.assign(
+          new Error("column d.reservation_id does not exist for +919876543210, customer@example.test"),
+          { code: "42703" },
+        );
+      }
+      return baseDatabase.query(statement, values);
+    },
+  };
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => logs.push(args);
+  try {
+    const named = await enterName(startTelegramBookingLookup({}, now).state, database);
+    const phone = await enterPhone(named.state, database);
+    await assert.rejects(enterBookingId(phone.state, database, "SV-76C4C6A99B15"), {
+      code: "42703",
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0][0], "[TELEGRAM] Booking details database query failed.");
+  assert.equal(logs[0][1].phase, "booking_id_verification");
+  assert.equal(logs[0][1].errorCode, "42703");
+  assert.match(logs[0][1].errorMessage, /d\.reservation_id does not exist/);
+  assert.doesNotMatch(JSON.stringify(logs), /919876543210|customer@example\.test/);
 });
 
 test("wrong phone and Booking ID attempts are limited and then locked", async () => {

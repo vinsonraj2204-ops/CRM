@@ -8,6 +8,7 @@ import {
   getTelegramVerificationLimit,
   recordTelegramVerificationFailure,
 } from "./telegramVerificationLimitService.js";
+import { telegramErrorLogDetails } from "./telegramErrorLogService.js";
 
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const MAX_VERIFICATION_ATTEMPTS = 3;
@@ -343,6 +344,20 @@ function isTransientDatabaseError(error) {
   ].includes(code) || code.startsWith("08");
 }
 
+async function findBookingDetails(database, leadId, phase) {
+  try {
+    return await database.query(FIND_BOOKING_DETAILS_SQL, [null, leadId]);
+  } catch (error) {
+    if (!isTransientDatabaseError(error)) {
+      console.error("[TELEGRAM] Booking details database query failed.", {
+        phase,
+        ...telegramErrorLogDetails(error),
+      });
+    }
+    throw error;
+  }
+}
+
 function bookingLookupUnavailable(state, error) {
   console.warn("[TELEGRAM] Booking lookup database request failed temporarily.", {
     errorCode: error.code || "DATABASE_UNAVAILABLE",
@@ -485,10 +500,7 @@ async function completeBookingLookup({
   });
   const bookings = bookingRows
     ? { rows: bookingRows }
-    : await database.query(
-        FIND_BOOKING_DETAILS_SQL,
-        [null, customer.lead_id],
-      );
+    : await findBookingDetails(database, customer.lead_id, "lookup_completion");
   await clearTelegramVerificationLimit(chatId, "customer_data", { database });
   const nextAction = "booking_lookup_done";
   const nextLookup = {
@@ -801,10 +813,7 @@ export async function advanceTelegramBookingLookup({
           now,
         });
       }
-      const bookingResult = await database.query(
-        FIND_BOOKING_DETAILS_SQL,
-        [null, customer.lead_id],
-      );
+      const bookingResult = await findBookingDetails(database, customer.lead_id, "phone_verification");
       if (!bookingResult.rows.length) {
         await clearTelegramVerificationLimit(chatId, "customer_data", { database });
         const nextLookup = {
@@ -867,10 +876,7 @@ export async function advanceTelegramBookingLookup({
       });
     }
     try {
-      const bookingResult = await database.query(
-        FIND_BOOKING_DETAILS_SQL,
-        [null, lookup.selectedLeadId],
-      );
+      const bookingResult = await findBookingDetails(database, lookup.selectedLeadId, "booking_id_verification");
       const matches = bookingResult.rows.filter((row) => bookingReferenceMatches(row, reference));
       if (matches.length !== 1) {
         return failedBookingVerification({
