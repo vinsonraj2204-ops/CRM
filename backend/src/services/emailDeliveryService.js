@@ -3,24 +3,36 @@ import { config } from "../config.js";
 
 function safeSmtpErrorCode(error) {
   const code = error && typeof error === "object"
-    ? error.code || error.name
+    ? error.code || error.cause?.code || error.name
     : undefined;
   return typeof code === "string" && /^[A-Z0-9_-]{1,64}$/i.test(code)
     ? code
     : "SMTP_DELIVERY_FAILED";
 }
 
-function safeSmtpErrorMessage(error, smtp) {
+function safeErrorMessage(error, secrets = []) {
   let message = error instanceof Error ? error.message : String(error ?? "");
-  for (const secret of [smtp?.password, smtp?.user]) {
+  if (error instanceof Error && error.cause instanceof Error && error.cause.message) {
+    message = `${message}: ${error.cause.message}`;
+  }
+  for (const secret of secrets) {
     if (typeof secret === "string" && secret) message = message.split(secret).join("[REDACTED]");
   }
   return message
     .replace(/\b(password|pass|token|authorization|credential)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1$2[REDACTED]")
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[REDACTED_URL]")
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 500) || "Unknown SMTP error";
+}
+
+function safeSmtpErrorMessage(error, smtp) {
+  return safeErrorMessage(error, [smtp?.password, smtp?.user]);
+}
+
+function safeMailWebhookErrorMessage(error, mailWebhook) {
+  return safeErrorMessage(error, [mailWebhook?.secret, mailWebhook?.url]);
 }
 
 function emailAddress(value) {
@@ -42,6 +54,51 @@ function createSmtpTransport(smtp, createTransport) {
     greetingTimeout: 5000,
     socketTimeout: 8000,
   });
+}
+
+async function sendEmailThroughWebhook(email, mailWebhook) {
+  if (!email.to) {
+    throw Object.assign(new Error("Mail webhook email recipient is missing."), {
+      code: "MAIL_WEBHOOK_RECIPIENT_MISSING",
+    });
+  }
+
+  const response = await fetch(mailWebhook.url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      secret: mailWebhook.secret,
+      to: email.to,
+      subject: email.subject || "",
+      text: email.text || "",
+      html: email.html || "",
+    }),
+    redirect: "follow",
+    signal: AbortSignal.timeout(20_000),
+  });
+
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    const contentType = response.headers?.get?.("content-type") || "unknown";
+    throw Object.assign(
+      new Error(`Mail webhook returned a non-JSON response (HTTP ${response.status}, content-type ${contentType}).`),
+      { code: "MAIL_WEBHOOK_INVALID_RESPONSE" },
+    );
+  }
+
+  if (!response.ok || result?.ok !== true) {
+    const reason = typeof result?.error === "string" && result.error.trim()
+      ? result.error.trim()
+      : `Mail webhook rejected the message (HTTP ${response.status}).`;
+    throw Object.assign(new Error(reason), { code: "MAIL_WEBHOOK_REJECTED" });
+  }
+
+  return {
+    accepted: Array.isArray(email.to) ? email.to : [email.to],
+    rejected: [],
+  };
 }
 
 export async function verifySmtpConnection(
@@ -84,6 +141,18 @@ export async function sendEmail(
     createTransport = nodemailer.createTransport,
   } = {},
 ) {
+  const { idempotencyKey, ...email } = message;
+  if (config.mailWebhook) {
+    try {
+      return await sendEmailThroughWebhook(email, config.mailWebhook);
+    } catch (error) {
+      console.error("Mail webhook email delivery failed.", {
+        errorCode: safeSmtpErrorCode(error),
+        errorMessage: safeMailWebhookErrorMessage(error, config.mailWebhook),
+      });
+      throw error;
+    }
+  }
   if (!smtp) throw new Error("Email delivery is not configured.");
 
   let transporter;
@@ -98,7 +167,6 @@ export async function sendEmail(
     throw error;
   }
 
-  const { idempotencyKey, ...email } = message;
   try {
     const result = await transporter.sendMail({ ...email, from: email.from || smtp.from });
     const recipients = (Array.isArray(message.to) ? message.to : [message.to])

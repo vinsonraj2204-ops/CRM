@@ -2,6 +2,7 @@ import { config } from "../config.js";
 import { verifySmtpConnection } from "../services/emailDeliveryService.js";
 
 const requiredSmtpVariables = ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"];
+const requiredMailWebhookVariables = ["MAIL_WEBHOOK_URL", "MAIL_WEBHOOK_SECRET"];
 const ignoredSmtpVariables = [
   "SMTP_PASSWORD",
   "GMAIL_SMTP_USER",
@@ -34,11 +35,14 @@ export async function postSmtpDiagnostic(
   response,
   {
     smtp = config.smtp,
+    mailWebhook = config.mailWebhook,
     environment = process.env,
     verify = verifySmtpConnection,
   } = {},
 ) {
-  const missingVariables = requiredSmtpVariables.filter((name) => !isConfigured(name, environment));
+  const usingMailWebhook = Boolean(mailWebhook);
+  const requiredVariables = usingMailWebhook ? requiredMailWebhookVariables : requiredSmtpVariables;
+  const missingVariables = requiredVariables.filter((name) => !isConfigured(name, environment));
   const ignoredVariables = ignoredSmtpVariables.filter((name) => isConfigured(name, environment));
   const conflictingVariables = Object.entries(smtpAliases)
     .filter(([alias, canonical]) => (
@@ -47,23 +51,29 @@ export async function postSmtpDiagnostic(
       && environment[alias] !== environment[canonical]
     ))
     .map(([alias]) => alias);
-  const verification = await verify({ smtp });
-  const success = verification.status === "SUCCESS";
+  const verification = usingMailWebhook
+    ? { status: "NOT_TESTED" }
+    : await verify({ smtp });
+  const success = usingMailWebhook || verification.status === "SUCCESS";
 
   response.status(success ? 200 : 503).json({
     success,
     data: {
+      deliveryMode: usingMailWebhook ? "webhook" : "smtp",
       verification: verification.status,
-      configured: Boolean(smtp),
+      configured: usingMailWebhook || Boolean(smtp),
+      mailWebhookConfigured: usingMailWebhook,
       requiredVariablesLoaded: missingVariables.length === 0,
       missingVariables,
-      host: safeSmtpHost(smtp?.host),
-      port: smtp?.port ?? null,
-      secure: smtp?.secure ?? null,
-      requireTLS: smtp?.requireTLS ?? null,
+      host: usingMailWebhook ? null : safeSmtpHost(smtp?.host),
+      port: usingMailWebhook ? null : smtp?.port ?? null,
+      secure: usingMailWebhook ? null : smtp?.secure ?? null,
+      requireTLS: usingMailWebhook ? null : smtp?.requireTLS ?? null,
       ignoredVariables,
       conflictingVariables,
-      ...(success ? {} : {
+      ...(usingMailWebhook ? {
+        note: "Mail webhook configuration is present; this diagnostic does not send an email.",
+      } : success ? {} : {
         error: {
           code: verification.errorCode || "SMTP_VERIFICATION_FAILED",
           message: "SMTP connection verification failed.",

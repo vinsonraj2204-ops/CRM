@@ -59,7 +59,9 @@ export async function sendChannelMessage(
   }
 
   if (conversation.channel === "email") {
-    if (!smtp) throw new HttpError(503, "Email delivery is not configured.", "EMAIL_NOT_CONFIGURED");
+    if (!smtp && !config.mailWebhook) {
+      throw new HttpError(503, "Email delivery is not configured.", "EMAIL_NOT_CONFIGURED");
+    }
     const recipient = recipientEmail || conversation.email || conversation.email_address;
     if (!recipient) throw new HttpError(409, "This lead has no email address.", "EMAIL_ADDRESS_MISSING");
     const claim = await pool.query(
@@ -163,7 +165,7 @@ export async function submitSiteVisitConfirmationEmail(
     });
     return { status: "Failed", submittedAt: null };
   }
-  if (!smtp) {
+  if (!smtp && !config.mailWebhook) {
     console.error("Site-visit confirmation email was not submitted because CRM SMTP is not configured.", {
       siteVisitId: visit.id,
       errorCode: "SMTP_NOT_CONFIGURED",

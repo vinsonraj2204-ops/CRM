@@ -52,6 +52,26 @@ function readSmtpConfig(port) {
   });
 }
 
+function readMailWebhookConfig(url, secret) {
+  return spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    'import { config } from "./src/config.js"; process.stdout.write(JSON.stringify(config.mailWebhook));',
+  ], {
+    cwd: backendRoot,
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://test:test@127.0.0.1:1/test",
+      JWT_SECRET: "test-jwt-secret-that-is-long-enough-for-config",
+      CRM_INTEGRATION_TOKEN: "test-integration-token-that-is-long-enough",
+      MAIL_WEBHOOK_URL: url,
+      MAIL_WEBHOOK_SECRET: secret,
+    },
+    encoding: "utf8",
+  });
+}
+
 test("SMTP port 465 uses implicit TLS", () => {
   assert.deepEqual(JSON.parse(readSmtpConfig(465)), {
     port: 465,
@@ -92,4 +112,22 @@ test("partial SMTP configuration fails clearly", () => {
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM together/);
+});
+
+test("mail webhook configuration requires both variables and an HTTPS URL", () => {
+  const secret = "test-mail-webhook-secret-at-least-32-characters";
+  const configured = readMailWebhookConfig("https://script.google.com/macros/s/test/exec", secret);
+  assert.equal(configured.status, 0);
+  assert.deepEqual(JSON.parse(configured.stdout), {
+    url: "https://script.google.com/macros/s/test/exec",
+    secret,
+  });
+
+  const partial = readMailWebhookConfig("https://script.google.com/macros/s/test/exec", "");
+  assert.notEqual(partial.status, 0);
+  assert.match(partial.stderr, /Configure MAIL_WEBHOOK_URL and MAIL_WEBHOOK_SECRET together/);
+
+  const insecure = readMailWebhookConfig("http://script.google.com/macros/s/test/exec", secret);
+  assert.notEqual(insecure.status, 0);
+  assert.match(insecure.stderr, /MAIL_WEBHOOK_URL must be a valid HTTPS URL/);
 });

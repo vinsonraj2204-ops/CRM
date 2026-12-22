@@ -35,6 +35,27 @@ const parsedSmtpPort = Number(smtpPort);
 if (smtpConfigured && ![465, 587].includes(parsedSmtpPort)) {
   throw new Error("SMTP_PORT must be 465 (implicit TLS) or 587 (STARTTLS).");
 }
+const mailWebhookUrl = process.env.MAIL_WEBHOOK_URL?.trim() || "";
+const mailWebhookSecret = process.env.MAIL_WEBHOOK_SECRET?.trim() || "";
+const mailWebhookSettings = [mailWebhookUrl, mailWebhookSecret];
+const mailWebhookConfigured = mailWebhookSettings.every(Boolean);
+if (mailWebhookSettings.some(Boolean) && !mailWebhookConfigured) {
+  throw new Error("Configure MAIL_WEBHOOK_URL and MAIL_WEBHOOK_SECRET together.");
+}
+if (mailWebhookConfigured) {
+  let parsedMailWebhookUrl;
+  try {
+    parsedMailWebhookUrl = new URL(mailWebhookUrl);
+  } catch {
+    throw new Error("MAIL_WEBHOOK_URL must be a valid HTTPS URL.");
+  }
+  if (parsedMailWebhookUrl.protocol !== "https:" || parsedMailWebhookUrl.username || parsedMailWebhookUrl.password) {
+    throw new Error("MAIL_WEBHOOK_URL must be a valid HTTPS URL.");
+  }
+  if (mailWebhookSecret.length < 32) {
+    throw new Error("MAIL_WEBHOOK_SECRET must be at least 32 characters.");
+  }
+}
 const gmailInbox = {
   clientId: process.env.GMAIL_CLIENT_ID?.trim() || "",
   clientSecret: process.env.GMAIL_CLIENT_SECRET?.trim() || "",
@@ -82,6 +103,10 @@ export const config = Object.freeze({
     password: smtpPassword,
     from: smtpFrom,
     bookingFrom: smtpFrom,
+  } : null,
+  mailWebhook: mailWebhookConfigured ? {
+    url: mailWebhookUrl,
+    secret: mailWebhookSecret,
   } : null,
   gmailInbox: Object.freeze(gmailInbox),
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",

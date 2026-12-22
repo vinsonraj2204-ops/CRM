@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+process.env.MAIL_WEBHOOK_URL = "";
+process.env.MAIL_WEBHOOK_SECRET = "";
+
 const { sendEmail, verifySmtpConnection } = await import("../src/services/emailDeliveryService.js");
 
 const smtp = {

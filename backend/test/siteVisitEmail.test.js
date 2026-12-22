@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
 process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-characters";
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-that-is-at-least-thirty-two-characters";
+process.env.MAIL_WEBHOOK_URL = "";
+process.env.MAIL_WEBHOOK_SECRET = "";
 
 const { submitSiteVisitConfirmationEmail } = await import("../src/services/channelService.js");
 const {

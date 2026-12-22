@@ -111,3 +111,31 @@ test("SMTP diagnostic reports missing variable names without attempting email", 
     "SMTP_FROM",
   ]);
 });
+
+test("mail webhook diagnostic reports configuration without sending an email or exposing secrets", async () => {
+  const response = responseDouble();
+  const url = "https://script.google.com/macros/s/test-deployment/exec";
+  const secret = "test-mail-webhook-secret-at-least-32-characters";
+  let verifyCalls = 0;
+  await postSmtpDiagnostic({}, response, {
+    smtp: null,
+    mailWebhook: { url, secret },
+    environment: {
+      MAIL_WEBHOOK_URL: url,
+      MAIL_WEBHOOK_SECRET: secret,
+    },
+    verify: async () => {
+      verifyCalls += 1;
+      return { status: "FAILED" };
+    },
+  });
+
+  assert.equal(verifyCalls, 0);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.data.deliveryMode, "webhook");
+  assert.equal(response.body.data.verification, "NOT_TESTED");
+  assert.equal(response.body.data.mailWebhookConfigured, true);
+  assert.equal(response.body.data.requiredVariablesLoaded, true);
+  assert.deepEqual(response.body.data.missingVariables, []);
+  assert.doesNotMatch(JSON.stringify(response.body), /script\.google\.com|test-mail-webhook-secret/);
+});

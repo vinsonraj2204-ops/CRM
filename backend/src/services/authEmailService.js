@@ -12,11 +12,11 @@ function configurationError() {
 
 export const authEmailService = {
   isConfigured() {
-    return Boolean(config.smtp);
+    return Boolean(config.mailWebhook || config.smtp);
   },
 
   ensureConfigured() {
-    if (!config.smtp) throw configurationError();
+    if (!config.mailWebhook && !config.smtp) throw configurationError();
   },
 
   async sendOtp(
@@ -26,7 +26,7 @@ export const authEmailService = {
       createTransport,
     } = {},
   ) {
-    if (!smtp) throw configurationError();
+    if (!smtp && !config.mailWebhook) throw configurationError();
 
     const isPasswordReset = purpose === "password_reset";
     const subject = isPasswordReset
@@ -53,7 +53,7 @@ export const authEmailService = {
     } catch {
       throw new HttpError(
         502,
-        "The verification email could not be delivered. Check the CRM SMTP configuration.",
+        "The verification email could not be delivered. Check the CRM email delivery configuration.",
         "AUTH_EMAIL_DELIVERY_FAILED",
       );
     }

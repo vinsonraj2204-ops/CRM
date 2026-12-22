@@ -15,8 +15,13 @@ services:
         sync: false
       - key: CRM_INTEGRATION_TOKEN
         sync: false
-      # Use only SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and SMTP_FROM.
-      # Port 465 selects implicit TLS; port 587 selects STARTTLS. Render Free blocks outbound SMTP.
+      # When both MAIL_WEBHOOK variables are set, the HTTPS mail webhook takes precedence over SMTP.
+      - key: MAIL_WEBHOOK_URL
+        sync: false
+      - key: MAIL_WEBHOOK_SECRET
+        sync: false
+      # SMTP is used only when the mail webhook variables are absent. Render Free blocks outbound SMTP.
+      # Port 465 selects implicit TLS; port 587 selects STARTTLS.
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
