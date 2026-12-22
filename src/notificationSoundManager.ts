@@ -3,6 +3,11 @@ export type NotificationAudio = Pick<
   "loop" | "muted" | "volume" | "currentTime" | "play" | "pause" | "addEventListener" | "removeEventListener"
 >;
 
+export function startNotificationAudioFromGesture(audio: Pick<NotificationAudio, "muted" | "play">) {
+  audio.muted = true;
+  return audio.play();
+}
+
 type SoundRequest = {
   id: string;
   volume: number;

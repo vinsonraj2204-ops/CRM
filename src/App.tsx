@@ -9,9 +9,9 @@ import {
   mergeConversationMessages,
   reconcileOptimisticMessage,
 } from "./conversationMessages";
-import { NotificationSoundManager } from "./notificationSoundManager";
+import { NotificationSoundManager, startNotificationAudioFromGesture } from "./notificationSoundManager";
 
-import notificationSoundSource from "./assets/notification.mp3?inline";
+import notificationSoundSource from "./assets/notification.wav?inline";
 
 type Page =
   | "Dashboard"
@@ -5464,7 +5464,6 @@ function App() {
   const [siteVisitTarget,setSiteVisitTarget]=useState<string|null>(null);
   const notificationAudioRef=useRef<HTMLAudioElement|null>(null);
   const notificationSoundManagerRef=useRef<NotificationSoundManager|null>(null);
-  const notificationAudioLoadedRef=useRef(false);
   const soundReadyRef=useRef(false);
   const soundInitializationRef=useRef<Promise<void>|null>(null);
   const notificationSeenIdsRef=useRef(new Set<string>());
@@ -5517,11 +5516,7 @@ function App() {
         setSoundError("Audio playback was blocked. Interact with the page to enable notification sound.");
       },
     });
-    const markLoaded = () => {
-      notificationAudioLoadedRef.current = true;
-    };
     const markFailed = () => {
-      notificationAudioLoadedRef.current = false;
       soundReadyRef.current = false;
       soundManager.stop();
       soundManager.setReady(false);
@@ -5529,9 +5524,7 @@ function App() {
       setSoundError(audioLoadFailure().message);
     };
     audio.preload = "auto";
-    audio.addEventListener("canplaythrough", markLoaded);
     audio.addEventListener("error", markFailed);
-    audio.addEventListener("loadeddata", markLoaded);
     notificationAudioRef.current = audio;
     notificationSoundManagerRef.current = soundManager;
     const updateVisibility = () => soundManager.setVisible(document.visibilityState === "visible");
@@ -5541,9 +5534,7 @@ function App() {
     return () => {
       soundManager.destroy();
       document.removeEventListener("visibilitychange", updateVisibility);
-      audio.removeEventListener("canplaythrough", markLoaded);
       audio.removeEventListener("error", markFailed);
-      audio.removeEventListener("loadeddata", markLoaded);
       audio.src = "";
       notificationAudioRef.current = null;
       notificationSoundManagerRef.current = null;
@@ -5722,28 +5713,7 @@ function App() {
           initialization = (async () => {
             const audio = notificationAudioRef.current;
             if (!audio) throw new Error("The notification audio element is unavailable.");
-            if (!notificationAudioLoadedRef.current && audio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-              await new Promise<void>((resolve, reject) => {
-                const loaded = () => {
-                  cleanup();
-                  notificationAudioLoadedRef.current = true;
-                  resolve();
-                };
-                const failed = () => {
-                  cleanup();
-                  reject(audioLoadFailure());
-                };
-                const cleanup = () => {
-                  audio.removeEventListener("canplay", loaded);
-                  audio.removeEventListener("error", failed);
-                };
-                audio.addEventListener("canplay", loaded, { once: true });
-                audio.addEventListener("error", failed, { once: true });
-                audio.load();
-              });
-            }
-            audio.muted = true;
-            await audio.play();
+            await startNotificationAudioFromGesture(audio);
             audio.pause();
             audio.currentTime = 0;
             audio.muted = false;

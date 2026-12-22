@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { NotificationSoundManager } from "./notificationSoundManager.ts";
+import { NotificationSoundManager, startNotificationAudioFromGesture } from "./notificationSoundManager.ts";
 import type { NotificationAudio } from "./notificationSoundManager.ts";
 
 class FakeAudio implements NotificationAudio {
@@ -53,6 +53,19 @@ async function flushPromises() {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+test("notification audio is primed synchronously during the enabling gesture", () => {
+  const audio = new FakeAudio();
+  let resolvePlayback: (() => void) | undefined;
+  audio.playImplementation = () => new Promise<void>((resolve) => { resolvePlayback = resolve; });
+
+  const playback = startNotificationAudioFromGesture(audio);
+
+  assert.equal(audio.playCalls, 1);
+  assert.equal(audio.muted, true);
+  resolvePlayback?.();
+  return playback;
+});
 
 test("plays notifications serially and stops each at the ten-second limit", async () => {
   const audio = new FakeAudio();
