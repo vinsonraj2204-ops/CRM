@@ -51,7 +51,7 @@ test("SMTP verifies its connection before sending and uses the configured sender
   assert.deepEqual(result.accepted, ["customer@example.com"]);
 });
 
-test("SMTP verification failure does not send and logs no credentials or provider message", async () => {
+test("SMTP verification failure logs sanitized provider details without credentials", async () => {
   const originalError = console.error;
   const logs = [];
   let sendCount = 0;
@@ -82,8 +82,44 @@ test("SMTP verification failure does not send and logs no credentials or provide
   }
 
   assert.equal(sendCount, 0);
-  assert.doesNotMatch(JSON.stringify(logs), /smtp-password|AUTH failed/);
+  assert.match(JSON.stringify(logs), /AUTH failed with password \[REDACTED\]/);
+  assert.doesNotMatch(JSON.stringify(logs), /smtp-password/);
   assert.match(JSON.stringify(logs), /EAUTH/);
+});
+
+test("SMTP send failure logs the provider message while redacting passwords and addresses", async () => {
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+  try {
+    await assert.rejects(
+      sendEmail({
+        to: "customer@example.com",
+        subject: "Booking received",
+        text: "Your booking is saved.",
+      }, {
+        smtp,
+        createTransport() {
+          return {
+            async verify() {},
+            async sendMail() {
+              const error = new Error("535 invalid login for smtp-user with password=smtp-password; recipient customer@example.com");
+              error.code = "EAUTH";
+              throw error;
+            },
+          };
+        },
+      }),
+      (error) => error.code === "EAUTH",
+    );
+  } finally {
+    console.error = originalError;
+  }
+
+  const log = JSON.stringify(logs);
+  assert.match(log, /535 invalid login/);
+  assert.doesNotMatch(log, /smtp-password|smtp-user|customer@example\.com/);
+  assert.match(log, /\[REDACTED_EMAIL\]/);
 });
 
 test("the SMTP diagnostic verifies the configured transport without sending email", async () => {
@@ -116,7 +152,7 @@ test("the SMTP diagnostic verifies the configured transport without sending emai
   }
 });
 
-test("the SMTP diagnostic returns only a safe error code on verification failure", async () => {
+test("the SMTP diagnostic response returns only a safe error code on verification failure", async () => {
   const originalError = console.error;
   const logs = [];
   console.error = (...args) => logs.push(args);
@@ -137,7 +173,8 @@ test("the SMTP diagnostic returns only a safe error code on verification failure
     });
 
     assert.deepEqual(result, { status: "FAILED", errorCode: "EAUTH" });
-    assert.doesNotMatch(JSON.stringify(logs), /smtp-password|AUTH failed/);
+    assert.match(JSON.stringify(logs), /AUTH failed with password \[REDACTED\]/);
+    assert.doesNotMatch(JSON.stringify(logs), /smtp-password/);
     assert.match(JSON.stringify(logs), /EAUTH/);
   } finally {
     console.error = originalError;

@@ -10,6 +10,19 @@ function safeSmtpErrorCode(error) {
     : "SMTP_DELIVERY_FAILED";
 }
 
+function safeSmtpErrorMessage(error, smtp) {
+  let message = error instanceof Error ? error.message : String(error ?? "");
+  for (const secret of [smtp?.password, smtp?.user]) {
+    if (typeof secret === "string" && secret) message = message.split(secret).join("[REDACTED]");
+  }
+  return message
+    .replace(/\b(password|pass|token|authorization|credential)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1$2[REDACTED]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500) || "Unknown SMTP error";
+}
+
 function emailAddress(value) {
   if (typeof value === "string") return value.trim().toLowerCase();
   if (value && typeof value === "object" && typeof value.address === "string") {
@@ -47,6 +60,7 @@ export async function verifySmtpConnection(
   } catch (error) {
     console.error("SMTP connection verification failed.", {
       errorCode: safeSmtpErrorCode(error),
+      errorMessage: safeSmtpErrorMessage(error, smtp),
     });
     return { status: "FAILED", errorCode: safeSmtpErrorCode(error) };
   } finally {
@@ -56,6 +70,7 @@ export async function verifySmtpConnection(
       } catch (error) {
         console.error("SMTP diagnostic transport close failed.", {
           errorCode: safeSmtpErrorCode(error),
+          errorMessage: safeSmtpErrorMessage(error, smtp),
         });
       }
     }
@@ -78,6 +93,7 @@ export async function sendEmail(
   } catch (error) {
     console.error("SMTP connection verification failed.", {
       errorCode: safeSmtpErrorCode(error),
+      errorMessage: safeSmtpErrorMessage(error, smtp),
     });
     throw error;
   }
@@ -102,6 +118,7 @@ export async function sendEmail(
   } catch (error) {
     console.error("SMTP email delivery failed.", {
       errorCode: safeSmtpErrorCode(error),
+      errorMessage: safeSmtpErrorMessage(error, smtp),
     });
     throw error;
   }

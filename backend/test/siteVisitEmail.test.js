@@ -193,6 +193,23 @@ test("booking email rejection is persisted as failed", async () => {
   assert.ok(database.statements.some(({ statement }) => statement.includes("email_status = 'Failed'")));
 });
 
+test("missing CRM SMTP configuration is logged safely and reported as not configured", async () => {
+  const database = fakeDatabase();
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+  try {
+    const result = await submitSiteVisitConfirmationEmail(visit, { database, smtp: null });
+    assert.deepEqual(result, { status: "Not configured", submittedAt: null });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.match(JSON.stringify(logs), /SMTP_NOT_CONFIGURED/);
+  assert.doesNotMatch(JSON.stringify(logs), /smtp-password|asha@example\.com/);
+  assert.ok(database.statements.some(({ statement }) => statement.includes("email_status = 'Not configured'")));
+});
+
 test("booking email transport setup failures are persisted as failed", async () => {
   const database = fakeDatabase();
   const result = await submitSiteVisitConfirmationEmail(visit, {

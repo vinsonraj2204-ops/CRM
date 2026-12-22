@@ -156,8 +156,18 @@ export async function submitSiteVisitConfirmationEmail(
   } = {},
 ) {
   const email = visit.lead?.email;
-  if (!email) return { status: "Failed", submittedAt: null };
+  if (!email) {
+    console.error("Site-visit confirmation email was not submitted because the booking has no customer email address.", {
+      siteVisitId: visit.id,
+      errorCode: "CUSTOMER_EMAIL_MISSING",
+    });
+    return { status: "Failed", submittedAt: null };
+  }
   if (!smtp) {
+    console.error("Site-visit confirmation email was not submitted because CRM SMTP is not configured.", {
+      siteVisitId: visit.id,
+      errorCode: "SMTP_NOT_CONFIGURED",
+    });
     await database.query(
       "UPDATE site_visits SET email_status = 'Not configured' WHERE id = $1 AND email_status = 'Not submitted'",
       [visit.id],
