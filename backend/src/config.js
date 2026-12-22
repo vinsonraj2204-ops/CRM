@@ -23,39 +23,18 @@ if (bootstrapPassword && bootstrapPassword.length < 12) {
 
 const smtpHost = process.env.SMTP_HOST?.trim() || "";
 const smtpPort = process.env.SMTP_PORT?.trim() || "";
-const smtpUser = process.env.SMTP_USER?.trim() || process.env.GMAIL_SMTP_USER?.trim() || "";
-const gmailAppPassword = process.env.GMAIL_SMTP_APP_PASSWORD?.replace(/\s/g, "") || "";
-const smtpPassword = process.env.SMTP_PASSWORD || process.env.SMTP_PASS || gmailAppPassword;
+const smtpUser = process.env.SMTP_USER?.trim() || "";
+const smtpPassword = process.env.SMTP_PASS || "";
 const smtpFrom = process.env.SMTP_FROM?.trim() || "";
-const smtpFromName = process.env.SMTP_FROM_NAME?.trim() || "";
-const smtpFromEmail = process.env.SMTP_FROM_EMAIL?.trim() || "";
-const smtpConfigured = Boolean(smtpHost && smtpPort && smtpUser && smtpPassword);
-const resendApiKey = process.env.RESEND_API_KEY?.trim() || "";
-const resendFrom = process.env.RESEND_FROM?.trim() || "";
-const resendConfigured = Boolean(resendApiKey && resendFrom);
-if (Boolean(resendApiKey) !== Boolean(resendFrom)) {
-  throw new Error("Configure both RESEND_API_KEY and RESEND_FROM together.");
+const smtpSettings = [smtpHost, smtpPort, smtpUser, smtpPassword, smtpFrom];
+const smtpConfigured = smtpSettings.every(Boolean);
+if (smtpSettings.some(Boolean) && !smtpConfigured) {
+  throw new Error("Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM together.");
 }
-if (
-  !resendConfigured
-  && [smtpHost, smtpPort, smtpUser, smtpPassword, smtpFrom, smtpFromName, smtpFromEmail].some(Boolean)
-  && !smtpConfigured
-) {
-  throw new Error("Configure SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD (or SMTP_PASS) together.");
+const parsedSmtpPort = Number(smtpPort);
+if (smtpConfigured && ![465, 587].includes(parsedSmtpPort)) {
+  throw new Error("SMTP_PORT must be 465 (implicit TLS) or 587 (STARTTLS).");
 }
-if (smtpConfigured && (!Number.isInteger(Number(smtpPort)) || Number(smtpPort) < 1 || Number(smtpPort) > 65535)) {
-  throw new Error("SMTP_PORT must be a valid TCP port.");
-}
-const smtpSecure = process.env.SMTP_SECURE === undefined
-  ? Number(smtpPort) === 465
-  : process.env.SMTP_SECURE === "true";
-const smtpRequireTls = process.env.SMTP_REQUIRE_TLS === undefined
-  ? Number(smtpPort) === 587 && !smtpSecure
-  : process.env.SMTP_REQUIRE_TLS === "true";
-const smtpBookingFrom = smtpFrom || {
-  name: smtpFromName || "ShinecoreX | HAVEN AI Agent",
-  address: smtpFromEmail || smtpUser,
-};
 const gmailInbox = {
   clientId: process.env.GMAIL_CLIENT_ID?.trim() || "",
   clientSecret: process.env.GMAIL_CLIENT_SECRET?.trim() || "",
@@ -96,15 +75,14 @@ export const config = Object.freeze({
   bootstrapDisplayName,
   smtp: smtpConfigured ? {
     host: smtpHost,
-    port: Number(smtpPort),
-    secure: smtpSecure,
-    requireTLS: smtpRequireTls,
+    port: parsedSmtpPort,
+    secure: parsedSmtpPort === 465,
+    requireTLS: parsedSmtpPort === 587,
     user: smtpUser,
     password: smtpPassword,
-    from: smtpFrom || smtpBookingFrom,
-    bookingFrom: smtpBookingFrom,
+    from: smtpFrom,
+    bookingFrom: smtpFrom,
   } : null,
-  resend: resendConfigured ? Object.freeze({ apiKey: resendApiKey, from: resendFrom }) : null,
   gmailInbox: Object.freeze(gmailInbox),
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "",

@@ -111,6 +111,7 @@ test("booking email is reported submitted only when SMTP accepts its recipient",
     createTransport(options) {
       transportOptions = options;
       return {
+        async verify() {},
         async sendMail(message) {
           email = message;
           return { accepted: ["asha@example.com"] };
@@ -139,27 +140,42 @@ test("booking email is reported submitted only when SMTP accepts its recipient",
   assert.ok(database.statements.some(({ statement }) => statement.includes("email_status = 'Submitted'")));
 });
 
-test("booking confirmation uses Resend and records submitted only after acceptance", async () => {
+test("booking confirmation uses SMTP and records submitted only after acceptance", async () => {
   const database = fakeDatabase();
-  let request;
+  let transportOptions;
+  let sentMessage;
+  let verificationCount = 0;
   const result = await submitSiteVisitConfirmationEmail(visit, {
     database,
-    smtp: null,
-    resend: { apiKey: "resend-test-key", from: "ShinecoreX <updates@example.com>" },
-    createTransport() { assert.fail("Resend must not use SMTP."); },
-    fetchImpl: async (url, options) => {
-      request = { url, options };
-      return { ok: true, status: 200, json: async () => ({ id: "email_789" }) };
+    smtp: {
+      host: "smtp.example.com",
+      port: 465,
+      secure: true,
+      requireTLS: false,
+      user: "smtp-user",
+      password: "smtp-password",
+      from: "ShinecoreX <crm@example.com>",
+    },
+    createTransport(options) {
+      transportOptions = options;
+      return {
+        async verify() { verificationCount += 1; },
+        async sendMail(message) {
+          sentMessage = message;
+          return { accepted: [visit.lead.email] };
+        },
+      };
     },
   });
 
   assert.equal(result.status, "Submitted");
-  assert.equal(request.url, "https://api.resend.com/emails");
-  assert.equal(request.options.headers["Idempotency-Key"], `site-visit-confirmation-${visit.id}`);
-  const body = JSON.parse(request.options.body);
-  assert.equal(body.to[0], visit.lead.email);
-  assert.equal(body.from, "ShinecoreX <updates@example.com>");
-  assert.match(body.html, /Porur Garden Villa/);
+  assert.equal(verificationCount, 1);
+  assert.equal(transportOptions.port, 465);
+  assert.equal(transportOptions.secure, true);
+  assert.equal(transportOptions.requireTLS, false);
+  assert.equal(sentMessage.to, visit.lead.email);
+  assert.equal(sentMessage.from, "ShinecoreX <crm@example.com>");
+  assert.match(sentMessage.html, /Porur Garden Villa/);
   assert.ok(database.statements.some(({ statement }) => statement.includes("email_status = 'Submitted'")));
 });
 
@@ -169,7 +185,7 @@ test("booking email rejection is persisted as failed", async () => {
     database,
     smtp: { host: "smtp.example.com", port: 587, secure: false, requireTLS: true, user: "agent", password: "secret", from: "team@example.com" },
     createTransport() {
-      return { async sendMail() { return { accepted: [] }; } };
+      return { async verify() {}, async sendMail() { return { accepted: [] }; } };
     },
   });
 
@@ -193,6 +209,7 @@ test("booking email transport setup failures are persisted as failed", async () 
       smtp: { host: "smtp.example.com", port: 587, secure: false, requireTLS: true, user: "agent", password: "secret", from: "team@example.com" },
       createTransport() {
         return {
+          async verify() {},
           async sendMail(message) {
             sentMessage = message;
             return { accepted: ["asha@example.com"] };
@@ -279,7 +296,7 @@ test("a previously submitted booking email is not sent again", async () => {
     database,
     smtp: { host: "smtp.example.com", port: 587, secure: false, requireTLS: true, user: "agent", password: "secret", from: "team@example.com" },
     createTransport() {
-      return { async sendMail() { sendCount += 1; return { accepted: ["asha@example.com"] }; } };
+      return { async verify() {}, async sendMail() { sendCount += 1; return { accepted: ["asha@example.com"] }; } };
     },
   });
 

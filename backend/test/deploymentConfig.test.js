@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const backendRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -27,4 +27,69 @@ test("production CORS allows only explicitly configured frontend origins", () =>
     "https://crm.example.com",
     "https://preview.example.com",
   ]);
+});
+
+function readSmtpConfig(port) {
+  return execFileSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    'import { config } from "./src/config.js"; process.stdout.write(JSON.stringify({ port: config.smtp.port, secure: config.smtp.secure, requireTLS: config.smtp.requireTLS }));',
+  ], {
+    cwd: backendRoot,
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://test:test@127.0.0.1:1/test",
+      JWT_SECRET: "test-jwt-secret-that-is-long-enough-for-config",
+      CRM_INTEGRATION_TOKEN: "test-integration-token-that-is-long-enough",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_PORT: String(port),
+      SMTP_USER: "smtp-test-user",
+      SMTP_PASS: "smtp-test-password",
+      SMTP_FROM: "CRM <crm@example.com>",
+    },
+    encoding: "utf8",
+  });
+}
+
+test("SMTP port 465 uses implicit TLS", () => {
+  assert.deepEqual(JSON.parse(readSmtpConfig(465)), {
+    port: 465,
+    secure: true,
+    requireTLS: false,
+  });
+});
+
+test("SMTP port 587 requires STARTTLS", () => {
+  assert.deepEqual(JSON.parse(readSmtpConfig(587)), {
+    port: 587,
+    secure: false,
+    requireTLS: true,
+  });
+});
+
+test("partial SMTP configuration fails clearly", () => {
+  const result = spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    'import "./src/config.js";',
+  ], {
+    cwd: backendRoot,
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://test:test@127.0.0.1:1/test",
+      JWT_SECRET: "test-jwt-secret-that-is-long-enough-for-config",
+      CRM_INTEGRATION_TOKEN: "test-integration-token-that-is-long-enough",
+      SMTP_HOST: "smtp.example.com",
+      SMTP_PORT: "",
+      SMTP_USER: "",
+      SMTP_PASS: "",
+      SMTP_FROM: "",
+    },
+    encoding: "utf8",
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM together/);
 });

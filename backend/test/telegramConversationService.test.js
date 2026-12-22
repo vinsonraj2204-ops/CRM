@@ -665,7 +665,7 @@ test("a pending date step consumes Tomorrow as a date and retains property filte
     assert.match(completed.reply, /Booking ID: SV-0123456789AB/);
     assert.match(completed.reply, /Status: Pending Assignment/);
     assert.equal(emailRequested, true);
-    assert.match(completed.reply, /accepted by our email provider/i);
+    assert.match(completed.reply, /accepted by our SMTP server/i);
   });
 
   test("a persisted Telegram booking submits a confirmation email without blocking on SMTP failure", async () => {

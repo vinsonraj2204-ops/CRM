@@ -12,23 +12,21 @@ function configurationError() {
 
 export const authEmailService = {
   isConfigured() {
-    return Boolean(config.resend || config.smtp);
+    return Boolean(config.smtp);
   },
 
   ensureConfigured() {
-    if (!config.resend && !config.smtp) throw configurationError();
+    if (!config.smtp) throw configurationError();
   },
 
   async sendOtp(
     { email, displayName, code, purpose },
     {
       smtp = config.smtp,
-      resend = config.resend,
       createTransport,
-      fetchImpl = globalThis.fetch,
     } = {},
   ) {
-    if (!smtp && !resend) throw configurationError();
+    if (!smtp) throw configurationError();
 
     const isPasswordReset = purpose === "password_reset";
     const subject = isPasswordReset
@@ -47,26 +45,15 @@ export const authEmailService = {
     ].join("\n");
 
     try {
-      const result = await sendEmail({
+      await sendEmail({
         to: email,
         subject,
         text,
-      }, { resend, smtp, createTransport, fetchImpl });
-      if (!resend) {
-        const accepted = (result.accepted || []).some(
-          (recipient) => String(recipient).toLowerCase() === email.toLowerCase(),
-        );
-        if (!accepted) throw new Error("SMTP provider did not accept the recipient.");
-      }
-    } catch (error) {
-      console.error("Authentication email delivery failed.", {
-        purpose,
-        errorCode: error?.code || error?.name || "SMTP_DELIVERY_FAILED",
-        httpStatus: error?.status || null,
-      });
+      }, { smtp, createTransport });
+    } catch {
       throw new HttpError(
         502,
-        "The verification email could not be delivered. Check the CRM email provider configuration.",
+        "The verification email could not be delivered. Check the CRM SMTP configuration.",
         "AUTH_EMAIL_DELIVERY_FAILED",
       );
     }

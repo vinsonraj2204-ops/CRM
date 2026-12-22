@@ -927,7 +927,7 @@ async function createTelegramBookingOutcome({
       `Status: ${visit.status}`,
       "Our property team will contact you when the request is confirmed.",
       ...(emailCommunication?.status === "Submitted"
-        ? ["The confirmation email was accepted by our email provider."]
+        ? ["The confirmation email was accepted by our SMTP server."]
         : ["We could not submit the confirmation email. Our team can provide assistance."]),
     ].join("\n"),
     requirements: { telegram_search_state: nextState },

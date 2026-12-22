@@ -7,26 +7,43 @@ process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-that-is-a
 
 const { authEmailService } = await import("../src/services/authEmailService.js");
 
-test("account verification codes can be sent through Resend", async () => {
-  let request;
-  await authEmailService.sendOtp({
-    email: "customer@example.com",
-    displayName: "Asha",
-    code: "123456",
-    purpose: "email_verification",
-  }, {
-    smtp: null,
-    resend: { apiKey: "resend-test-key", from: "ShinecoreX <updates@example.com>" },
-    fetchImpl: async (url, options) => {
-      request = { url, options };
-      return { ok: true, status: 200, json: async () => ({ id: "email_456" }) };
-    },
-  });
+for (const { purpose, expectedSubject } of [
+  { purpose: "email_verification", expectedSubject: "Verify your ShinecoreX CRM email" },
+  { purpose: "password_reset", expectedSubject: "Reset your ShinecoreX CRM password" },
+]) {
+  test(`${purpose} uses the shared SMTP service`, async () => {
+    let sentMessage;
+    let verificationCount = 0;
+    await authEmailService.sendOtp({
+      email: "customer@example.com",
+      displayName: "Asha",
+      code: "123456",
+      purpose,
+    }, {
+      smtp: {
+        host: "smtp.example.com",
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        user: "smtp-user",
+        password: "smtp-password",
+        from: "ShinecoreX <crm@example.com>",
+      },
+      createTransport() {
+        return {
+          async verify() { verificationCount += 1; },
+          async sendMail(message) {
+            sentMessage = message;
+            return { accepted: ["customer@example.com"] };
+          },
+        };
+      },
+    });
 
-  assert.equal(request.url, "https://api.resend.com/emails");
-  assert.equal(request.options.headers.Authorization, "Bearer resend-test-key");
-  const body = JSON.parse(request.options.body);
-  assert.deepEqual(body.to, ["customer@example.com"]);
-  assert.equal(body.subject, "Verify your ShinecoreX CRM email");
-  assert.match(body.text, /123456/);
-});
+    assert.equal(verificationCount, 1);
+    assert.deepEqual(sentMessage.to, "customer@example.com");
+    assert.equal(sentMessage.subject, expectedSubject);
+    assert.equal(sentMessage.from, "ShinecoreX <crm@example.com>");
+    assert.match(sentMessage.text, /123456/);
+  });
+}

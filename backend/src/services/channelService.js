@@ -1,4 +1,3 @@
-import nodemailer from "nodemailer";
 import { config } from "../config.js";
 import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
@@ -17,9 +16,7 @@ export async function sendChannelMessage(
     emailSubject,
     prefixReply = true,
     smtp = config.smtp,
-    resend = config.resend,
-    createTransport = nodemailer.createTransport,
-    fetchImpl = globalThis.fetch,
+    createTransport,
   } = {},
 ) {
   const message = await pool.query(
@@ -62,6 +59,9 @@ export async function sendChannelMessage(
   }
 
   if (conversation.channel === "email") {
+    if (!smtp) throw new HttpError(503, "Email delivery is not configured.", "EMAIL_NOT_CONFIGURED");
+    const recipient = recipientEmail || conversation.email || conversation.email_address;
+    if (!recipient) throw new HttpError(409, "This lead has no email address.", "EMAIL_ADDRESS_MISSING");
     const claim = await pool.query(
       `UPDATE chat_messages
        SET delivery_status = 'sending'
@@ -81,9 +81,6 @@ export async function sendChannelMessage(
       }
       throw new HttpError(409, "This email is not available for delivery.", "EMAIL_NOT_SENDABLE");
     }
-    if (!smtp && !resend) throw new HttpError(503, "Email delivery is not configured.", "EMAIL_NOT_CONFIGURED");
-    const recipient = recipientEmail || conversation.email || conversation.email_address;
-    if (!recipient) throw new HttpError(409, "This lead has no email address.", "EMAIL_ADDRESS_MISSING");
     const subject = String(emailSubject || conversation.subject || "Property enquiry")
       .replace(/[\r\n]+/g, " ")
       .trim()
@@ -94,9 +91,9 @@ export async function sendChannelMessage(
         subject: !prefixReply || subject.toLowerCase().startsWith("re:") ? subject : `Re: ${subject}`,
         text: content,
         idempotencyKey: `crm-message-${messageId}`,
-      }, { resend, smtp, createTransport, fetchImpl });
+      }, { smtp, createTransport });
     } catch {
-      throw new HttpError(502, "Email delivery failed. Check the CRM email provider configuration.", "CHANNEL_DELIVERY_FAILED");
+      throw new HttpError(502, "Email delivery failed. Check the CRM SMTP configuration.", "CHANNEL_DELIVERY_FAILED");
     }
   } else if (conversation.channel === "telegram") {
     if (!conversation.external_id) {
@@ -155,14 +152,12 @@ export async function submitSiteVisitConfirmationEmail(
   {
     database = pool,
     smtp = config.smtp,
-    resend = config.resend,
-    createTransport = nodemailer.createTransport,
-    fetchImpl = globalThis.fetch,
+    createTransport,
   } = {},
 ) {
   const email = visit.lead?.email;
   if (!email) return { status: "Failed", submittedAt: null };
-  if (!smtp && !resend) {
+  if (!smtp) {
     await database.query(
       "UPDATE site_visits SET email_status = 'Not configured' WHERE id = $1 AND email_status = 'Not submitted'",
       [visit.id],
@@ -275,24 +270,15 @@ export async function submitSiteVisitConfirmationEmail(
     </table>
   </body>
 </html>`;
-  let info;
   try {
-    info = await sendEmail({
+    await sendEmail({
       from: smtp?.bookingFrom || smtp?.from,
       to: email,
       subject,
       text,
       html,
       idempotencyKey: `site-visit-confirmation-${visit.id}`,
-    }, { resend, smtp, createTransport, fetchImpl });
-    if (resend) {
-      if (!info?.id) throw new Error("Resend did not return an email ID.");
-    } else {
-      const accepted = (info.accepted || []).some(
-        (recipient) => String(recipient).toLowerCase() === email.toLowerCase(),
-      );
-      if (!accepted) throw new Error("The SMTP provider did not accept the recipient.");
-    }
+    }, { smtp, createTransport });
   } catch (error) {
     console.error("Site-visit confirmation email submission failed.", {
       siteVisitId: visit.id,

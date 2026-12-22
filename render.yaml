@@ -15,9 +15,16 @@ services:
         sync: false
       - key: CRM_INTEGRATION_TOKEN
         sync: false
-      - key: RESEND_API_KEY
+      # Render Free blocks outbound SMTP ports; these settings require a compatible plan.
+      - key: SMTP_HOST
         sync: false
-      - key: RESEND_FROM
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
         sync: false
       - key: CORS_ORIGINS
         sync: false

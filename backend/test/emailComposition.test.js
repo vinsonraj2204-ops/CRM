@@ -314,7 +314,11 @@ test("email delivery uses mocked SMTP and records the recipient and exact subjec
       createTransport: (options) => {
         transportOptions = options;
         return {
-        sendMail: async (message) => { mail.push(message); },
+          async verify() {},
+          sendMail: async (message) => {
+            mail.push(message);
+            return { accepted: ["customer@example.com"] };
+          },
         };
       },
     });
