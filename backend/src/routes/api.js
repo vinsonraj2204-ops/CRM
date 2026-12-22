@@ -4,6 +4,7 @@ import { z } from "zod";
 import { authenticate, requireAdmin, requireIntegration, requireUser } from "../middleware/auth.js";
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { HttpError } from "../errors.js";
+import { postSmtpDiagnostic } from "../controllers/smtpDiagnosticController.js";
 import {
   confirmPasswordReset,
   currentUser,
@@ -152,6 +153,12 @@ const gmailSyncLimiter = rateLimit({
 const gmailOAuthLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+});
+const smtpDiagnosticLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
   standardHeaders: "draft-8",
   legacyHeaders: false,
 });
@@ -374,6 +381,8 @@ router.post("/integrations/telegram/webhook/verify", authenticate, requireAdmin,
   asyncHandler(postTelegramWebhookVerify));
 router.delete("/integrations/telegram", authenticate, requireAdmin, telegramConfigLimiter,
   asyncHandler(deleteTelegramConfiguration));
+router.post("/admin/diagnostics/smtp", authenticate, requireAdmin, smtpDiagnosticLimiter,
+  asyncHandler(postSmtpDiagnostic));
 
 router.get("/communications", authenticate, requireUser, parseQuery(communicationsQuerySchema), asyncHandler(getCommunications));
 router.get("/communications/:id/messages", authenticate, requireUser, validateConversationId,

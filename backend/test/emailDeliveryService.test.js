@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const { sendEmail } = await import("../src/services/emailDeliveryService.js");
+const { sendEmail, verifySmtpConnection } = await import("../src/services/emailDeliveryService.js");
 
 const smtp = {
   host: "smtp.example.com",
@@ -84,6 +84,64 @@ test("SMTP verification failure does not send and logs no credentials or provide
   assert.equal(sendCount, 0);
   assert.doesNotMatch(JSON.stringify(logs), /smtp-password|AUTH failed/);
   assert.match(JSON.stringify(logs), /EAUTH/);
+});
+
+test("the SMTP diagnostic verifies the configured transport without sending email", async () => {
+  for (const transport of [
+    { ...smtp, port: 465, secure: true, requireTLS: false },
+    { ...smtp, port: 587, secure: false, requireTLS: true },
+  ]) {
+    let options;
+    let sendCount = 0;
+    let closeCount = 0;
+    const result = await verifySmtpConnection({
+      smtp: transport,
+      createTransport(value) {
+        options = value;
+        return {
+          async verify() {},
+          async sendMail() { sendCount += 1; },
+          close() { closeCount += 1; },
+        };
+      },
+    });
+
+    assert.deepEqual(result, { status: "SUCCESS" });
+    assert.equal(options.port, transport.port);
+    assert.equal(options.secure, transport.secure);
+    assert.equal(options.requireTLS, transport.requireTLS);
+    assert.deepEqual(options.auth, { user: smtp.user, pass: smtp.password });
+    assert.equal(sendCount, 0);
+    assert.equal(closeCount, 1);
+  }
+});
+
+test("the SMTP diagnostic returns only a safe error code on verification failure", async () => {
+  const originalError = console.error;
+  const logs = [];
+  console.error = (...args) => logs.push(args);
+  try {
+    const result = await verifySmtpConnection({
+      smtp,
+      createTransport() {
+        return {
+          async verify() {
+            const error = new Error("AUTH failed with password smtp-password");
+            error.code = "EAUTH";
+            throw error;
+          },
+          async sendMail() { assert.fail("SMTP diagnostics must not send email."); },
+          close() {},
+        };
+      },
+    });
+
+    assert.deepEqual(result, { status: "FAILED", errorCode: "EAUTH" });
+    assert.doesNotMatch(JSON.stringify(logs), /smtp-password|AUTH failed/);
+    assert.match(JSON.stringify(logs), /EAUTH/);
+  } finally {
+    console.error = originalError;
+  }
 });
 
 test("SMTP recipient rejection is an error and is not reported as sent", async () => {

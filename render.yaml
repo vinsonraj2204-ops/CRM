@@ -15,7 +15,8 @@ services:
         sync: false
       - key: CRM_INTEGRATION_TOKEN
         sync: false
-      # Render Free blocks outbound SMTP ports; these settings require a compatible plan.
+      # Use only SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and SMTP_FROM.
+      # Port 465 selects implicit TLS; port 587 selects STARTTLS. Render Free blocks outbound SMTP.
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

@@ -18,6 +18,50 @@ function emailAddress(value) {
   return "";
 }
 
+function createSmtpTransport(smtp, createTransport) {
+  return createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    requireTLS: smtp.requireTLS,
+    auth: { user: smtp.user, pass: smtp.password },
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 8000,
+  });
+}
+
+export async function verifySmtpConnection(
+  {
+    smtp = config.smtp,
+    createTransport = nodemailer.createTransport,
+  } = {},
+) {
+  if (!smtp) return { status: "FAILED", errorCode: "SMTP_NOT_CONFIGURED" };
+
+  let transporter;
+  try {
+    transporter = createSmtpTransport(smtp, createTransport);
+    await transporter.verify();
+    return { status: "SUCCESS" };
+  } catch (error) {
+    console.error("SMTP connection verification failed.", {
+      errorCode: safeSmtpErrorCode(error),
+    });
+    return { status: "FAILED", errorCode: safeSmtpErrorCode(error) };
+  } finally {
+    if (typeof transporter?.close === "function") {
+      try {
+        await transporter.close();
+      } catch (error) {
+        console.error("SMTP diagnostic transport close failed.", {
+          errorCode: safeSmtpErrorCode(error),
+        });
+      }
+    }
+  }
+}
+
 export async function sendEmail(
   message,
   {
@@ -29,16 +73,7 @@ export async function sendEmail(
 
   let transporter;
   try {
-    transporter = createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
-      requireTLS: smtp.requireTLS,
-      auth: { user: smtp.user, pass: smtp.password },
-      connectionTimeout: 5000,
-      greetingTimeout: 5000,
-      socketTimeout: 8000,
-    });
+    transporter = createSmtpTransport(smtp, createTransport);
     await transporter.verify();
   } catch (error) {
     console.error("SMTP connection verification failed.", {

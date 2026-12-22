@@ -15,6 +15,18 @@ test("CRM API requires authentication for CRM property access", async () => {
   assert.equal(response.body.error.code, "UNAUTHENTICATED");
 });
 
+test("SMTP diagnostics require an authenticated administrator", async () => {
+  const unauthenticated = await request(app).post("/api/admin/diagnostics/smtp");
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(unauthenticated.body.error.code, "UNAUTHENTICATED");
+
+  const integrationToken = await request(app)
+    .post("/api/admin/diagnostics/smtp")
+    .set("Authorization", `Bearer ${process.env.CRM_INTEGRATION_TOKEN}`);
+  assert.equal(integrationToken.status, 403);
+  assert.equal(integrationToken.body.error.code, "FORBIDDEN");
+});
+
 test("lead updates require an authenticated CRM user", async () => {
   const response = await request(app)
     .patch("/api/leads/76c4c6a9-9b15-4f2e-bec0-3bd85af7727e")
