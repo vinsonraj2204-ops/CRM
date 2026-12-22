@@ -659,6 +659,8 @@ button{border:0;background:none;color:inherit}.app-shell{display:flex;height:100
   .booking-filter-group{justify-content:flex-start}
   .booking-pagination{align-items:flex-start;flex-direction:column}
 }
+
+
 .pipeline-page .deals-kanban .deal-card{padding:12px;border-radius:11px}
 .pipeline-page .deals-kanban .deal-card h4{font-size:11px}
 .pipeline-page .deals-kanban .deal-card p{margin-bottom:5px}
@@ -984,3 +986,8 @@ button{border:0;background:none;color:inherit}.app-shell{display:flex;height:100
   .task-details-modal>footer{justify-content:flex-start}
   .task-detail-status{width:100%;justify-content:space-between}
 }
+
+.brand-mark{position:relative}
+.brand-mark img{position:absolute;left:-16px;top:calc(50% + 8.5px);width:235px;height:auto;max-width:none;object-fit:contain;transform:translateY(-50%)}
+.company-upload .brand-mark img{left:-21px;top:calc(50% + 11px);width:310px}
+.app-shell:has(.comm-page) .sidebar-brand .brand-mark img{left:-10px;top:calc(50% + 5.5px);width:152px;height:auto}

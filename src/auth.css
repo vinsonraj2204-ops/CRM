@@ -321,6 +321,11 @@
   width: min(182px, 45vw);
   height: auto;
   object-fit: contain;
+  filter: brightness(.35);
+}
+
+.auth-experience--dark .auth-company-logo {
+  filter: none;
 }
 
 .auth-theme-toggle {

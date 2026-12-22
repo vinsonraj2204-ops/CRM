@@ -11,9 +11,6 @@ import {
 } from "./conversationMessages";
 import { NotificationSoundManager, startNotificationAudioFromGesture } from "./notificationSoundManager";
 
-import shinecorexLogo from "./assets/shinecorex-logo.png";
-import shinecorexWordmarkDark from "./assets/shinecorex-wordmark-dark.png";
-import shinecorexWordmarkLight from "./assets/shinecorex-wordmark-light.png";
 import notificationSoundSource from "./assets/notification.mp3?url";
 
 type Page =
@@ -103,7 +100,7 @@ const nav: { page: Page; icon: IconName }[] = [
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return <div className="brand">
-    <div className="brand-mark"><img src={shinecorexLogo} alt="ShinecoreX logo" /></div>
+    <div className="brand-mark"><img src="/shinecorex-logo.png" alt="ShinecoreX logo" /></div>
     {!compact && <div><b>shinecore<span>X</span></b><small>REAL ESTATE CRM</small></div>}
   </div>;
 }
@@ -396,7 +393,7 @@ function Auth({ onEnter }: { onEnter: (user: CrmUser) => void }) {
       <div className="auth-panel-top">
         <img
           className="auth-company-logo"
-          src={dark ? shinecorexWordmarkDark : shinecorexWordmarkLight}
+          src="/shinecorex-logo.png"
           alt="ShinecoreX"
         />
         <button className="auth-theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${dark ? "light" : "dark"} mode`}>
