@@ -330,6 +330,33 @@ test("site visit, legacy, reservation and deal Booking IDs all resolve for the s
   }
 });
 
+test("booking lookup diagnostics use safe identifiers and report verification outcomes", async () => {
+  const database = databaseWith({
+    candidates: [{ ...customer, record_type: "Customer record" }],
+    selectedCustomers: [customer],
+    bookings: [booking],
+  });
+  const logs = [];
+  const originalInfo = console.info;
+  console.info = (...args) => logs.push(args);
+  try {
+    const named = await enterName(startTelegramBookingLookup({}, now).state, database);
+    const phone = await enterPhone(named.state, database);
+    const result = await enterBookingId(phone.state, database, booking.booking_reference);
+    assert.equal(result.state.pendingAction, "booking_lookup_done");
+  } finally {
+    console.info = originalInfo;
+  }
+
+  const serializedLogs = JSON.stringify(logs);
+  assert.match(serializedLogs, /Booking ID lookup attempted/);
+  assert.match(serializedLogs, /CRM booking database lookup completed/);
+  assert.match(serializedLogs, /Booking ID verification succeeded/);
+  assert.match(serializedLogs, /Verified Telegram identity relink completed/);
+  assert.match(serializedLogs, /telegramUserRef/);
+  assert.doesNotMatch(serializedLogs, /private-chat|SV-76C4C6A99B15|9876543210|customer@example\.test|76c4c6a9-9b15/i);
+});
+
 test("booking lookup migration repairs deal columns required by every booking ID query", () => {
   for (const column of ["site_visit_id", "reservation_id", "archived_at", "customer_name", "property_name"]) {
     assert.match(

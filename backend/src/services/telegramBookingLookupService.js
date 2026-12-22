@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+import { config } from "../config.js";
 import { pool } from "../db/pool.js";
 import {
   linkTelegramIdentityToLead,
@@ -13,6 +15,21 @@ import { telegramErrorLogDetails } from "./telegramErrorLogService.js";
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const MAX_VERIFICATION_ATTEMPTS = 3;
 const MAX_MATCHES = 20;
+
+function safeLogReference(value) {
+  return createHmac("sha256", config.jwtSecret)
+    .update(String(value || ""))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+function logBookingLookup(event, details) {
+  console.info(`[TELEGRAM] ${event}`, {
+    telegramUserRef: safeLogReference(details.chatId),
+    currentStep: details.currentStep,
+    ...details.fields,
+  });
+}
 
 export const TELEGRAM_BOOKING_LOOKUP_WELCOME =
   "Please enter your registered full name.";
@@ -344,13 +361,25 @@ function isTransientDatabaseError(error) {
   ].includes(code) || code.startsWith("08");
 }
 
-async function findBookingDetails(database, leadId, phase) {
+async function findBookingDetails(database, leadId, phase, chatId) {
   try {
-    return await database.query(FIND_BOOKING_DETAILS_SQL, [null, leadId]);
+    const result = await database.query(FIND_BOOKING_DETAILS_SQL, [null, leadId]);
+    logBookingLookup("CRM booking database lookup completed.", {
+      chatId,
+      currentStep: phase,
+      fields: {
+        source: "postgresql",
+        resultCount: result.rows.length,
+        leadRef: safeLogReference(leadId),
+      },
+    });
+    return result;
   } catch (error) {
     if (!isTransientDatabaseError(error)) {
       console.error("[TELEGRAM] Booking details database query failed.", {
         phase,
+        telegramUserRef: safeLogReference(chatId),
+        leadRef: safeLogReference(leadId),
         ...telegramErrorLogDetails(error),
       });
     }
@@ -488,19 +517,37 @@ async function completeBookingLookup({
     verification_method: verificationMethod,
     verified_at: verifiedAt,
   };
-  await linkIdentity({
-    chatId,
-    conversationId,
-    leadId: customer.lead_id,
-    identityMetadata: verifiedMetadata,
-    linkedVia: "telegram_booking_lookup_phone_and_reference",
-    allowVerifiedCustomerSwitch: true,
-    database,
-    now,
-  });
+  try {
+    await linkIdentity({
+      chatId,
+      conversationId,
+      leadId: customer.lead_id,
+      identityMetadata: verifiedMetadata,
+      linkedVia: "telegram_booking_lookup_phone_and_reference",
+      allowVerifiedCustomerSwitch: true,
+      database,
+      now,
+    });
+    logBookingLookup("Verified Telegram identity relink completed.", {
+      chatId,
+      currentStep: "booking_lookup_reference",
+      fields: {
+        verificationResult: "verified",
+        leadRef: safeLogReference(customer.lead_id),
+      },
+    });
+  } catch (error) {
+    console.error("[TELEGRAM] Verified booking identity relink failed.", {
+      currentStep: "booking_lookup_reference",
+      telegramUserRef: safeLogReference(chatId),
+      leadRef: safeLogReference(customer.lead_id),
+      ...telegramErrorLogDetails(error),
+    });
+    throw error;
+  }
   const bookings = bookingRows
     ? { rows: bookingRows }
-    : await findBookingDetails(database, customer.lead_id, "lookup_completion");
+    : await findBookingDetails(database, customer.lead_id, "lookup_completion", chatId);
   await clearTelegramVerificationLimit(chatId, "customer_data", { database });
   const nextAction = "booking_lookup_done";
   const nextLookup = {
@@ -669,6 +716,14 @@ export async function advanceTelegramBookingLookup({
     }
     const result = await database.query(FIND_BOOKING_CUSTOMERS_SQL, [escapedName]);
     const candidates = result.rows.filter((row) => getRegisteredPhones(row).length > 0);
+    logBookingLookup("CRM customer verification candidates loaded.", {
+      chatId,
+      currentStep: action,
+      fields: {
+        candidateCount: candidates.length,
+        matchedRecordCount: result.rows.length,
+      },
+    });
     if (result.rows.length === 0) {
       return {
         state: createLookupState(currentState, action, {
@@ -804,6 +859,14 @@ export async function advanceTelegramBookingLookup({
         && getRegisteredPhones(row).includes(submittedPhone)
       ));
       if (!customer) {
+        logBookingLookup("CRM customer phone verification rejected.", {
+          chatId,
+          currentStep: action,
+          fields: {
+            verificationResult: "rejected",
+            leadRef: safeLogReference(lookup.selectedLeadId),
+          },
+        });
         return failedBookingVerification({
           chatId,
           currentState,
@@ -813,7 +876,15 @@ export async function advanceTelegramBookingLookup({
           now,
         });
       }
-      const bookingResult = await findBookingDetails(database, customer.lead_id, "phone_verification");
+      logBookingLookup("CRM customer phone verification succeeded.", {
+        chatId,
+        currentStep: action,
+        fields: {
+          verificationResult: "verified",
+          leadRef: safeLogReference(customer.lead_id),
+        },
+      });
+      const bookingResult = await findBookingDetails(database, customer.lead_id, "phone_verification", chatId);
       if (!bookingResult.rows.length) {
         await clearTelegramVerificationLimit(chatId, "customer_data", { database });
         const nextLookup = {
@@ -866,6 +937,11 @@ export async function advanceTelegramBookingLookup({
     }
     const reference = String(message || "").trim().toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9-]{1,63}$/.test(reference)) {
+      logBookingLookup("Booking ID input rejected as invalid.", {
+        chatId,
+        currentStep: action,
+        fields: { bookingRef: safeLogReference(reference), verificationResult: "invalid_format" },
+      });
       return failedBookingVerification({
         chatId,
         currentState,
@@ -876,9 +952,33 @@ export async function advanceTelegramBookingLookup({
       });
     }
     try {
-      const bookingResult = await findBookingDetails(database, lookup.selectedLeadId, "booking_id_verification");
+      logBookingLookup("Booking ID lookup attempted.", {
+        chatId,
+        currentStep: action,
+        fields: {
+          bookingRef: safeLogReference(reference),
+          leadRef: safeLogReference(lookup.selectedLeadId),
+        },
+      });
+      const bookingResult = await findBookingDetails(
+        database,
+        lookup.selectedLeadId,
+        "booking_id_verification",
+        chatId,
+      );
       const matches = bookingResult.rows.filter((row) => bookingReferenceMatches(row, reference));
       if (matches.length !== 1) {
+        logBookingLookup("Booking ID did not match the verified CRM lead.", {
+          chatId,
+          currentStep: action,
+          fields: {
+            bookingRef: safeLogReference(reference),
+            databaseResultCount: bookingResult.rows.length,
+            matchCount: matches.length,
+            verificationResult: "rejected",
+            leadRef: safeLogReference(lookup.selectedLeadId),
+          },
+        });
         return failedBookingVerification({
           chatId,
           currentState,
@@ -889,6 +989,16 @@ export async function advanceTelegramBookingLookup({
         });
       }
       const [booking] = matches;
+      logBookingLookup("Booking ID verification succeeded.", {
+        chatId,
+        currentStep: action,
+        fields: {
+          bookingRef: safeLogReference(reference),
+          databaseResultCount: bookingResult.rows.length,
+          verificationResult: "verified",
+          leadRef: safeLogReference(lookup.selectedLeadId),
+        },
+      });
       return await completeBookingLookup({
         chatId,
         conversationId,
