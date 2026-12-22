@@ -609,6 +609,8 @@ test("site visit can be reassigned and completed with persisted history without 
       return { rowCount: 1, rows: [{
         id: visitId,
         lead_id: leadId,
+        property_id: null,
+        property_snapshot: { property_name: "Property", location: "Porur", city: "Chennai", price: 12500000 },
         status: "Confirmed",
         starts_at: "2026-08-20T04:30:00.000Z",
         assigned_to: oldAssignee,
@@ -630,6 +632,9 @@ test("site visit can be reassigned and completed with persisted history without 
         assigned_name: "New Assignee",
         assigned_email: "assignee@example.test",
       }] };
+    }
+    if (statement.includes("SELECT id, status, customer_name FROM leads")) {
+      return { rowCount: 1, rows: [{ id: leadId, status: "Site Visit", customer_name: "Customer Name" }] };
     }
     if (statement.includes("UPDATE site_visits")) {
       return { rowCount: 1, rows: [{
@@ -701,6 +706,12 @@ test("a CRM confirmation queues a customer Telegram status update", async () => 
         property_city: "Chennai",
       }] };
     }
+    if (statement.includes("SELECT id, status, customer_name FROM leads")) {
+      return { rowCount: 1, rows: [{ id: leadId, status: "Site Visit", customer_name: "Customer Name" }] };
+    }
+    if (statement.includes("SELECT id, status, customer_name FROM leads")) {
+      return { rowCount: 1, rows: [{ id: leadId, status: "Site Visit", customer_name: "Customer Name" }] };
+    }
     return { rowCount: 1, rows: [] };
   });
 
@@ -723,9 +734,11 @@ test("a CRM completion queues a customer Telegram status update", async () => {
       return { rowCount: 1, rows: [{
         id: visitId,
         lead_id: leadId,
+        property_id: null,
+        property_snapshot: { property_name: "Porur Villa", location: "Porur", city: "Chennai", price: 12500000 },
         status: "Confirmed",
         starts_at: "2026-08-20T04:30:00.000Z",
-        assigned_to: null,
+        assigned_to: oldAssignee,
         source: "Telegram",
       }] };
     }
@@ -754,6 +767,9 @@ test("a CRM completion queues a customer Telegram status update", async () => {
         property_city: "Chennai",
       }] };
     }
+    if (statement.includes("SELECT id, status, customer_name FROM leads")) {
+      return { rowCount: 1, rows: [{ id: leadId, status: "Site Visit", customer_name: "Customer Name" }] };
+    }
     return { rowCount: 1, rows: [] };
   });
 
@@ -768,6 +784,161 @@ test("a CRM completion queues a customer Telegram status update", async () => {
     "completed",
     "history:history-completed:completed",
   ]);
+});
+
+test("completing a site visit creates one assigned deal and follow-up task in the transaction", async () => {
+  let visitStatus = "Confirmed";
+  let dealCount = 0;
+  let taskCount = 0;
+  const database = fakeDatabase((statement, values = []) => {
+    if (statement.includes("FROM site_visits WHERE id = $1 FOR UPDATE")) {
+      return { rowCount: 1, rows: [{
+        id: visitId,
+        lead_id: leadId,
+        property_id: null,
+        property_snapshot: {
+          property_name: "Porur Villa",
+          location: "Porur",
+          city: "Chennai",
+          price: 12500000,
+        },
+        status: visitStatus,
+        starts_at: "2026-08-20T04:30:00.000Z",
+        timezone: "Asia/Kolkata",
+        assigned_to: oldAssignee,
+        source: "CRM",
+      }] };
+    }
+    if (statement.startsWith("UPDATE site_visits SET")) {
+      visitStatus = values[0];
+      return { rowCount: 1, rows: [{
+        id: visitId,
+        lead_id: leadId,
+        property_id: null,
+        status: visitStatus,
+        assigned_to: oldAssignee,
+        source: "CRM",
+      }] };
+    }
+    if (statement.includes("SELECT id, status, customer_name FROM leads")) {
+      return { rowCount: 1, rows: [{ id: leadId, status: "Site Visit", customer_name: "Customer Name" }] };
+    }
+    if (statement.includes("FROM deals")) return { rowCount: 0, rows: [] };
+    if (statement.startsWith("INSERT INTO deals")) {
+      dealCount += 1;
+      return { rowCount: 1, rows: [{ id: "created-deal" }] };
+    }
+    if (statement.startsWith("INSERT INTO tasks")) {
+      taskCount += 1;
+      return { rowCount: 1, rows: [{ id: "follow-up-task" }] };
+    }
+    if (statement.includes("SELECT l.customer_name, l.phone, v.starts_at")) {
+      return { rowCount: 1, rows: [{
+        customer_name: "Customer Name",
+        phone: "+919876543210",
+        starts_at: "2026-08-20T04:30:00.000Z",
+        timezone: "Asia/Kolkata",
+        customer_location: "Porur",
+        property_name: "Porur Villa",
+        property_location: "Porur",
+        property_city: "Chennai",
+      }] };
+    }
+    return { rowCount: 1, rows: [] };
+  });
+
+  await updateSiteVisit(visitId, { status: "Completed" }, { actorId: oldAssignee, database });
+  await updateSiteVisit(visitId, { status: "Completed" }, { actorId: oldAssignee, database });
+
+  const dealInsert = database.statements.find(({ statement }) => statement.startsWith("INSERT INTO deals"));
+  const taskInsert = database.statements.find(({ statement }) => statement.startsWith("INSERT INTO tasks"));
+  assert.equal(dealCount, 1);
+  assert.equal(taskCount, 1);
+  assert.equal(dealInsert.values[1], leadId);
+  assert.equal(dealInsert.values[3], 12500000);
+  assert.equal(dealInsert.values[6], oldAssignee);
+  assert.equal(dealInsert.values[7], visitId);
+  assert.match(taskInsert.statement, /AT TIME ZONE 'Asia\/Kolkata'\)::date \+ 1/);
+  assert.equal(taskInsert.values[3], oldAssignee);
+  assert.equal(taskInsert.values[5], leadId);
+  assert.equal(taskInsert.values[7], visitId);
+  assert.equal(database.statements.filter(({ statement }) => statement === "BEGIN").length, 2);
+  assert.equal(database.statements.filter(({ statement }) => statement === "COMMIT").length, 2);
+});
+
+test("completing a visit advances an existing open deal and requires an assigned employee", async () => {
+  let dealUpdate;
+  const database = fakeDatabase((statement, values = []) => {
+    if (statement.includes("FROM site_visits WHERE id = $1 FOR UPDATE")) {
+      return { rowCount: 1, rows: [{
+        id: visitId,
+        lead_id: leadId,
+        property_id: "1f2c6c79-8df9-4c79-a9a8-19b0f390f0d7",
+        property_snapshot: { property_name: "Porur Villa" },
+        status: "Confirmed",
+        starts_at: "2026-08-20T04:30:00.000Z",
+        assigned_to: oldAssignee,
+        source: "CRM",
+      }] };
+    }
+    if (statement.includes("FROM properties WHERE id = $1")) {
+      return { rowCount: 1, rows: [{
+        id: "1f2c6c79-8df9-4c79-a9a8-19b0f390f0d7",
+        name: "Porur Villa",
+        location: "Porur",
+        city: "Chennai",
+        price: 12500000,
+      }] };
+    }
+    if (statement.includes("FROM leads WHERE id = $1 FOR UPDATE")) {
+      return { rowCount: 1, rows: [{ id: leadId, status: "Site Visit", customer_name: "Customer Name" }] };
+    }
+    if (statement.includes("FROM deals")) {
+      return { rowCount: 1, rows: [{ id: "existing-deal", stage: "Site Visit" }] };
+    }
+    if (statement.includes("UPDATE deals")) {
+      dealUpdate = { statement, values };
+      return { rowCount: 1, rows: [] };
+    }
+    if (statement.includes("SELECT l.customer_name, l.phone, v.starts_at")) {
+      return { rowCount: 1, rows: [{
+        customer_name: "Customer Name",
+        phone: "+919876543210",
+        starts_at: "2026-08-20T04:30:00.000Z",
+        timezone: "Asia/Kolkata",
+        customer_location: "Porur",
+        property_name: "Porur Villa",
+        property_location: "Porur",
+        property_city: "Chennai",
+      }] };
+    }
+    return { rowCount: 1, rows: [] };
+  });
+
+  await updateSiteVisit(visitId, { status: "Completed" }, { actorId: oldAssignee, database });
+  assert.ok(dealUpdate);
+  assert.equal(dealUpdate.values[1], "Negotiation");
+  assert.equal(dealUpdate.values[2], oldAssignee);
+  assert.equal(dealUpdate.values[3], visitId);
+  assert.equal(database.statements.some(({ statement }) => statement.startsWith("INSERT INTO deals")), false);
+
+  const unassignedDatabase = fakeDatabase((statement) => {
+    if (statement.includes("FROM site_visits WHERE id = $1 FOR UPDATE")) {
+      return { rowCount: 1, rows: [{
+        id: visitId,
+        lead_id: leadId,
+        status: "Confirmed",
+        assigned_to: null,
+      }] };
+    }
+    return { rowCount: 1, rows: [] };
+  });
+  await assert.rejects(
+    updateSiteVisit(visitId, { status: "Completed" }, { database: unassignedDatabase }),
+    (error) => error.code === "SITE_VISIT_ASSIGNEE_REQUIRED" && error.status === 409,
+  );
+  assert.equal(unassignedDatabase.statements.some(({ statement }) => statement.startsWith("UPDATE site_visits")), false);
+  assert.equal(unassignedDatabase.statements.at(-1).statement, "ROLLBACK");
 });
 
 test("Telegram cancellation through the conversation API leaves customer confirmation to the bot reply", async () => {

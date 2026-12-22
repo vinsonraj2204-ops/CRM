@@ -597,7 +597,8 @@ export async function updateSiteVisit(
   try {
     await client.query("BEGIN");
     const currentResult = await client.query(
-      `SELECT id, lead_id, status, starts_at, timezone, notes, assigned_to, source
+      `SELECT id, lead_id, property_id, property_source, source_property_id, property_snapshot,
+              status, starts_at, timezone, notes, assigned_to, source
        FROM site_visits WHERE id = $1 FOR UPDATE`,
       [id],
     );
@@ -627,6 +628,20 @@ export async function updateSiteVisit(
     };
     if (data.status && data.status !== current.status && !allowedTransitions[current.status]?.includes(data.status)) {
       throw new HttpError(409, `A ${current.status} site visit cannot move to ${data.status}.`, "INVALID_SITE_VISIT_TRANSITION");
+    }
+    const completing = data.status === "Completed" && current.status !== "Completed";
+    const assignedTo = Object.hasOwn(data, "assigned_to") ? data.assigned_to : current.assigned_to;
+    if (completing && !assignedTo) {
+      throw new HttpError(409, "Assign an employee before completing this site visit.", "SITE_VISIT_ASSIGNEE_REQUIRED");
+    }
+    if (completing && !Object.hasOwn(data, "assigned_to")) {
+      const assignee = await client.query(
+        "SELECT id FROM users WHERE id = $1 AND is_active = TRUE",
+        [assignedTo],
+      );
+      if (!assignee.rowCount) {
+        throw new HttpError(409, "The assigned employee is no longer active.", "SITE_VISIT_ASSIGNEE_INACTIVE");
+      }
     }
     if (data.assigned_to) {
       const assignee = await client.query(
@@ -848,6 +863,12 @@ export async function updateSiteVisit(
         [id, JSON.stringify({ changes: data }), actorId],
       );
     }
+    if (completing) {
+      await createCompletedSiteVisitOutcomes(client, {
+        visit: { ...current, assigned_to: assignedTo },
+        actorId,
+      });
+    }
     await client.query("COMMIT");
     return updated.rows[0];
   } catch (error) {
@@ -855,6 +876,153 @@ export async function updateSiteVisit(
     throw error;
   } finally {
     client.release();
+  }
+}
+
+async function createCompletedSiteVisitOutcomes(client, { visit, actorId }) {
+  const leadResult = await client.query(
+    "SELECT id, status, customer_name FROM leads WHERE id = $1 FOR UPDATE",
+    [visit.lead_id],
+  );
+  if (!leadResult.rowCount) throw new HttpError(404, "The site visit lead could not be found.", "LEAD_NOT_FOUND");
+
+  const snapshot = typeof visit.property_snapshot === "string"
+    ? JSON.parse(visit.property_snapshot)
+    : visit.property_snapshot || {};
+  const propertyResult = visit.property_id
+    ? await client.query(
+      "SELECT id, name, location, city, price FROM properties WHERE id = $1",
+      [visit.property_id],
+    )
+    : { rows: [] };
+  const property = propertyResult.rows[0] || {};
+  const propertyName = property.name || snapshot.property_name;
+  const propertyLocation = property.location || snapshot.location || "";
+  const propertyCity = property.city || snapshot.city || "";
+  const propertyPrice = Number(property.price ?? snapshot.price ?? 0);
+  if (!propertyName) {
+    throw new HttpError(409, "The site visit property details are unavailable.", "SITE_VISIT_PROPERTY_REQUIRED");
+  }
+  if (!Number.isFinite(propertyPrice) || propertyPrice < 0) {
+    throw new HttpError(409, "The site visit property price is invalid.", "SITE_VISIT_PROPERTY_INVALID");
+  }
+
+  const existingDealResult = await client.query(
+    `SELECT id, stage FROM deals
+     WHERE archived_at IS NULL AND stage NOT IN ('Won', 'Closed Won', 'Lost')
+       AND (
+         site_visit_id = $1
+         OR (
+           lead_id = $2 AND property_id IS NOT DISTINCT FROM $3
+           AND (
+             $3::uuid IS NOT NULL
+             OR (
+               property_name = $4
+               AND COALESCE(property_location, '') = $5
+               AND COALESCE(property_city, '') = $6
+             )
+           )
+         )
+       )
+     ORDER BY CASE WHEN stage IN ('Negotiation', 'Booked') THEN 0 ELSE 1 END,
+              (site_visit_id = $1) DESC,
+              created_at DESC
+     LIMIT 1 FOR UPDATE`,
+    [
+      visit.id,
+      visit.lead_id,
+      visit.property_id,
+      propertyName,
+      propertyLocation,
+      propertyCity,
+    ],
+  );
+  const existingDeal = existingDealResult.rows[0];
+  if (existingDeal) {
+    const stageOrder = ["New", "Qualified", "Site Visit", "Proposal", "Negotiation", "Booked"];
+    const negotiationIndex = stageOrder.indexOf("Negotiation");
+    const currentStageIndex = stageOrder.indexOf(existingDeal.stage);
+    const stage = currentStageIndex >= negotiationIndex ? existingDeal.stage : "Negotiation";
+    await client.query(
+      `UPDATE deals
+       SET stage = $2, assigned_to = $3, site_visit_id = COALESCE(site_visit_id, $4),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [existingDeal.id, stage, visit.assigned_to, visit.id],
+    );
+    if (stage === "Negotiation") {
+      await client.query(
+        `UPDATE leads SET status = 'Negotiation', updated_at = NOW()
+         WHERE id = $1 AND status IN ('New', 'Contacted', 'Qualified', 'Site Visit Scheduled', 'Site Visit')`,
+        [visit.lead_id],
+      );
+    }
+  } else {
+    if (["Lost", "Closed Won", "Converted"].includes(leadResult.rows[0].status)) {
+      throw new HttpError(409, "A deal cannot be created for a closed lead.", "LEAD_ALREADY_CLOSED");
+    }
+    await client.query(
+      `INSERT INTO deals (
+         id, lead_id, property_id, amount, stage, notes, created_by, assigned_to,
+         site_visit_id, property_name, property_location, property_city, property_price
+       ) VALUES ($1, $2, $3, $4, 'Negotiation', $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        randomUUID(),
+        visit.lead_id,
+        visit.property_id,
+        propertyPrice,
+        "Automatically created after a completed site visit.",
+        actorId,
+        visit.assigned_to,
+        visit.id,
+        propertyName,
+        propertyLocation,
+        propertyCity,
+        propertyPrice,
+      ],
+    );
+    await client.query(
+      `UPDATE leads SET status = 'Negotiation', updated_at = NOW()
+       WHERE id = $1 AND status IN ('New', 'Contacted', 'Qualified', 'Site Visit Scheduled', 'Site Visit')`,
+      [visit.lead_id],
+    );
+  }
+
+  const taskResult = await client.query(
+    `INSERT INTO tasks (
+       id, title, description, assigned_to, assigned_by, due_date, priority, status,
+       lead_id, property_id, created_by, site_visit_id
+     ) VALUES (
+       $1, $2, $3, $4, $5, (NOW() AT TIME ZONE 'Asia/Kolkata')::date + 1,
+       'Medium', 'To do', $6, $7, $5, $8
+     )
+     ON CONFLICT (site_visit_id) WHERE site_visit_id IS NOT NULL DO NOTHING
+     RETURNING id`,
+    [
+      randomUUID(),
+      "Follow up after site visit",
+      `Follow up with the customer about ${propertyName} after the completed site visit.`,
+      visit.assigned_to,
+      actorId,
+      visit.lead_id,
+      visit.property_id,
+      visit.id,
+    ],
+  );
+  const task = taskResult.rows[0];
+  if (task) {
+    await recordActivity({
+      activity_key: `task:${task.id}:created`,
+      employee_id: actorId,
+      employee_name: "CRM employee",
+      action: "Follow-up task created after site visit",
+      module: "tasks",
+      record_id: task.id,
+      customer_name: leadResult.rows[0].customer_name,
+      property_name: propertyName,
+      previous_status: null,
+      new_status: "To do",
+    }, { database: client });
   }
 }
 
