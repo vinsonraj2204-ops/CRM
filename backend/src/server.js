@@ -15,6 +15,7 @@ import { setNotificationSocketServer } from "./services/notificationSocket.js";
 import { telegramWebhookSupervisor } from "./services/telegramWebhookStartupService.js";
 
 await ensureBootstrapAdmin();
+app.set("trust proxy", 1);
 const server = createServer(app);
 const io = new SocketIoServer(server, {
   cors: {
