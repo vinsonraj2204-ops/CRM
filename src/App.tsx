@@ -11,7 +11,7 @@ import {
 } from "./conversationMessages";
 import { NotificationSoundManager, startNotificationAudioFromGesture } from "./notificationSoundManager";
 
-import notificationSoundSource from "./assets/notification.wav?inline";
+import notificationSoundSource from "./assets/notification.mp3?url";
 
 type Page =
   | "Dashboard"
@@ -5463,7 +5463,9 @@ function App() {
   const [conversationTargetChannel,setConversationTargetChannel]=useState<ConversationChannel|null>(null);
   const [siteVisitTarget,setSiteVisitTarget]=useState<string|null>(null);
   const notificationAudioRef=useRef<HTMLAudioElement|null>(null);
+  const fallbackAudioContextRef=useRef<AudioContext|null>(null);
   const notificationSoundManagerRef=useRef<NotificationSoundManager|null>(null);
+  const notificationAudioFailedRef=useRef(false);
   const soundReadyRef=useRef(false);
   const soundInitializationRef=useRef<Promise<void>|null>(null);
   const notificationSeenIdsRef=useRef(new Set<string>());
@@ -5493,10 +5495,86 @@ function App() {
       audio.currentTime = 0;
     }
   };
+  const initializeFallbackAudioContext = () => {
+    const AudioContextConstructor = window.AudioContext;
+    if (!AudioContextConstructor) return Promise.resolve(false);
+    try {
+      const context = fallbackAudioContextRef.current ?? new AudioContextConstructor();
+      fallbackAudioContextRef.current = context;
+      const resumed = context.state === "running" ? Promise.resolve() : context.resume();
+      return resumed.then(() => context.state === "running", (error: unknown) => {
+        console.warn("Could not resume the CRM notification audio context.", error);
+        return false;
+      });
+    } catch (error) {
+      console.warn("Could not initialize the CRM notification audio context.", error);
+      return Promise.resolve(false);
+    }
+  };
+  const playWebAudioFallback = (volume: number, repeat: boolean, onEnded: () => void) => {
+    const context = fallbackAudioContextRef.current;
+    if (!context || context.state !== "running") {
+      throw new Error("The browser audio fallback has not been enabled by a user interaction.");
+    }
+
+    let stopped = false;
+    let repeatTimer: number | undefined;
+    const activeNodes = new Set<{ oscillator: OscillatorNode; gain: GainNode }>();
+    const playTone = () => {
+      if (stopped) return;
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const node = { oscillator, gain };
+      const startAt = context.currentTime;
+      const peak = Math.max(0.0001, Math.min(1, volume) * 0.07);
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.exponentialRampToValueAtTime(peak, startAt + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.24);
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(880, startAt);
+      oscillator.frequency.setValueAtTime(660, startAt + 0.12);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      activeNodes.add(node);
+      oscillator.onended = () => {
+        oscillator.disconnect();
+        gain.disconnect();
+        activeNodes.delete(node);
+        if (!repeat && !stopped) onEnded();
+      };
+      oscillator.start(startAt);
+      oscillator.stop(startAt + 0.25);
+    };
+
+    playTone();
+    if (repeat) repeatTimer = window.setInterval(playTone, 1_200);
+    return () => {
+      stopped = true;
+      if (repeatTimer !== undefined) window.clearInterval(repeatTimer);
+      activeNodes.forEach(({ oscillator, gain }) => {
+        oscillator.disconnect();
+        gain.disconnect();
+      });
+      activeNodes.clear();
+    };
+  };
 
   useEffect(() => {
     const audio = new Audio(notificationSoundSource);
-    const audioLoadFailure = () => {
+    const soundManager = new NotificationSoundManager(audio, {
+      fallbackPlayer: playWebAudioFallback,
+      onFallback: (error) => {
+        console.warn("CRM notification audio failed; using the browser audio fallback.", error);
+        setSoundError("");
+      },
+      onError: (error) => {
+        console.error("Could not play CRM notification sound.", error);
+        soundReadyRef.current = false;
+        setSoundReady(false);
+        setSoundError("Audio playback was blocked. Interact with the page to enable notification sound.");
+      },
+    });
+    const markFailed = () => {
       const mediaError = audio.error;
       const detail = mediaError
         ? ` (browser media error ${mediaError.code}${mediaError.message ? `: ${mediaError.message}` : ""})`
@@ -5506,22 +5584,12 @@ function App() {
         mediaErrorCode: mediaError?.code ?? null,
         mediaErrorMessage: mediaError?.message ?? null,
       });
-      return error;
-    };
-    const soundManager = new NotificationSoundManager(audio, {
-      onError: (error) => {
-        console.error("Could not play CRM notification sound.", error);
-        soundReadyRef.current = false;
-        setSoundReady(false);
-        setSoundError("Audio playback was blocked. Interact with the page to enable notification sound.");
-      },
-    });
-    const markFailed = () => {
-      soundReadyRef.current = false;
-      soundManager.stop();
-      soundManager.setReady(false);
-      setSoundReady(false);
-      setSoundError(audioLoadFailure().message);
+      notificationAudioFailedRef.current = true;
+      soundManager.setFallbackEnabled(true);
+      console.warn("CRM notification audio file is unavailable; the Web Audio fallback is ready to use.", error);
+      if (!soundReadyRef.current) {
+        setSoundError("The audio file is unavailable. Use Enable sound to activate the browser-generated fallback.");
+      }
     };
     audio.preload = "auto";
     audio.addEventListener("error", markFailed);
@@ -5538,6 +5606,13 @@ function App() {
       audio.src = "";
       notificationAudioRef.current = null;
       notificationSoundManagerRef.current = null;
+      const context = fallbackAudioContextRef.current;
+      fallbackAudioContextRef.current = null;
+      if (context && context.state !== "closed") {
+        void context.close().catch((error: unknown) => {
+          console.error("Could not close the CRM notification audio context.", error);
+        });
+      }
     };
   }, []);
   useEffect(() => {
@@ -5713,11 +5788,37 @@ function App() {
           initialization = (async () => {
             const audio = notificationAudioRef.current;
             if (!audio) throw new Error("The notification audio element is unavailable.");
-            await startNotificationAudioFromGesture(audio);
+            const fallbackPriming = initializeFallbackAudioContext();
+            let audioPrimeError: unknown = null;
+            let audioPriming = Promise.resolve(false);
+            if (!notificationAudioFailedRef.current) {
+              try {
+                audioPriming = startNotificationAudioFromGesture(audio).then(
+                  () => true,
+                  (error: unknown) => {
+                    audioPrimeError = error;
+                    return false;
+                  },
+                );
+              } catch (error) {
+                audioPrimeError = error;
+              }
+            }
+            const [audioPrimed, fallbackReady] = await Promise.all([audioPriming, fallbackPriming]);
+            if (!audioPrimed && !fallbackReady) {
+              throw audioPrimeError instanceof Error
+                ? audioPrimeError
+                : new Error("Neither audio playback nor the browser audio fallback could be initialized.");
+            }
             audio.pause();
             audio.currentTime = 0;
             audio.muted = false;
             audio.volume = soundVolumeRef.current / 100;
+            if (!audioPrimed) {
+              notificationAudioFailedRef.current = true;
+              notificationSoundManagerRef.current?.setFallbackEnabled(true);
+              console.warn("CRM notification audio could not be primed; using the browser audio fallback.", audioPrimeError);
+            }
             soundReadyRef.current = true;
             notificationSoundManagerRef.current?.setReady(true);
             setSoundReady(true);
@@ -5747,7 +5848,7 @@ function App() {
     }
   };
   useEffect(() => {
-    if (soundReady) return undefined;
+    if (soundReady || !soundEnabled) return undefined;
     const enableAudioOnInteraction = (event: Event) => {
       if (event.target instanceof Element && event.target.closest(".notification-test-sound")) return;
       void initializeSound(false);
@@ -5758,7 +5859,7 @@ function App() {
       window.removeEventListener("pointerdown", enableAudioOnInteraction);
       window.removeEventListener("keydown", enableAudioOnInteraction);
     };
-  }, [user, soundReady]);
+  }, [user, soundReady, soundEnabled]);
   const title=useMemo(()=>page==="Communication"?"Communication center":page,[page]);
   useEffect(() => {
     const baseTitle = page === "Communication" ? "Communication center" : page;

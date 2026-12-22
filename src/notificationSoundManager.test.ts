@@ -270,3 +270,56 @@ test("notifications wait while hidden and resume once when the tab becomes visib
   assert.equal(audio.playCalls, 2);
   manager.destroy();
 });
+
+test("unsupported audio switches to the fallback once and still deduplicates notification IDs", async () => {
+  const audio = new FakeAudio();
+  let fallbackCalls = 0;
+  let fallbackEnds: Array<() => void> = [];
+  let errors = 0;
+  const manager = new NotificationSoundManager(audio, {
+    fallbackPlayer: (_volume, _repeat, onEnded) => {
+      fallbackCalls += 1;
+      fallbackEnds.push(onEnded);
+      return () => undefined;
+    },
+    onError: () => { errors += 1; },
+  });
+  audio.playImplementation = () => Promise.reject(new Error("Unsupported audio source."));
+  manager.setReady(true);
+
+  manager.playOnce("notification-1", 0.6);
+  await flushPromises();
+  manager.playOnce("notification-1", 0.6);
+  manager.playOnce("notification-2", 0.7);
+
+  assert.equal(audio.playCalls, 1);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(errors, 0);
+  fallbackEnds[0]();
+  await flushPromises();
+  assert.equal(fallbackCalls, 2);
+  fallbackEnds[1]();
+  manager.destroy();
+});
+
+test("repeating fallback alerts stop when their notification is acknowledged", async () => {
+  const audio = new FakeAudio();
+  let fallbackCalls = 0;
+  let cancelCalls = 0;
+  const manager = new NotificationSoundManager(audio, {
+    fallbackPlayer: () => {
+      fallbackCalls += 1;
+      return () => { cancelCalls += 1; };
+    },
+  });
+  manager.setFallbackEnabled(true);
+  manager.setReady(true);
+
+  manager.playOnce("handoff-notification", 0.6, true);
+  manager.stop("handoff-notification");
+
+  assert.equal(audio.playCalls, 0);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(cancelCalls, 1);
+  manager.destroy();
+});

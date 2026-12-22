@@ -2,6 +2,16 @@ import { randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
 import { HttpError } from "../errors.js";
 
+const customerPhoneDigitsSql = `REGEXP_REPLACE(
+  COALESCE(NULLIF(phone, ''), NULLIF(phone_normalized, ''), ''),
+  '[^0-9]', '', 'g'
+)`;
+const customerEmailNormalizedSql = "LOWER(BTRIM(COALESCE(NULLIF(email_normalized, ''), email, '')))";
+
+function customerPhoneTailMatchSql(position) {
+  return `RIGHT(${customerPhoneDigitsSql}, 10) = $${position}`;
+}
+
 function normalizePhone(phone) {
   return phone.replace(/\D/g, "");
 }
@@ -25,24 +35,46 @@ async function upsertCustomer(data, client, { preserveSource = false } = {}) {
   const customerName = normalizeCustomerName(data.customer_name);
   const phone = data.phone?.trim() || null;
   const phoneNormalized = phone ? normalizePhone(phone) || null : null;
+  const nationalMobile = phone ? normalizeIndianMobile(phone) : null;
   const email = data.email?.trim().toLowerCase() || null;
   const conditions = [];
   const values = [];
   if (phoneNormalized) {
     values.push(phoneNormalized);
-    conditions.push(`phone_normalized = $${values.length}`);
+    const phonePosition = values.length;
+    if (nationalMobile) {
+      values.push(nationalMobile);
+      conditions.push(
+        `(phone_normalized = $${phonePosition} OR ${customerPhoneTailMatchSql(values.length)})`,
+      );
+    } else {
+      conditions.push(`phone_normalized = $${phonePosition}`);
+    }
   }
   if (email) {
     values.push(email);
-    conditions.push(`email_normalized = $${values.length}`);
+    conditions.push(`${customerEmailNormalizedSql} = $${values.length}`);
   }
   if (!conditions.length) return null;
   const existing = await client.query(
     `SELECT id FROM customers WHERE ${conditions.join(" OR ")}
-     ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
+     ORDER BY created_at ASC FOR UPDATE`,
     values,
   );
-  if (existing.rowCount) {
+  const existingCustomerIds = [...new Set(existing.rows.map((row) => row.id))];
+  if (existingCustomerIds.length > 1) {
+    console.warn("Customer upsert identity conflict.", {
+      stage: "customer_upsert",
+      errorCode: "CUSTOMER_IDENTITY_CONFLICT",
+      matchingCustomerCount: existingCustomerIds.length,
+    });
+    throw new HttpError(
+      409,
+      "The phone number and email address match different CRM customers. Verify the contact details or ask an administrator to reconcile the records; no customer records were merged or overwritten.",
+      "CUSTOMER_IDENTITY_CONFLICT",
+    );
+  }
+  if (existingCustomerIds.length === 1) {
     const result = await client.query(
       `UPDATE customers SET
          full_name = CASE WHEN $2::text IS NOT NULL THEN $2::text ELSE full_name END,
@@ -64,7 +96,7 @@ async function upsertCustomer(data, client, { preserveSource = false } = {}) {
        RETURNING id, full_name, phone, email, budget, interested_property_id,
                  preferred_location, customer_type, source, status, created_at, updated_at`,
       [
-        existing.rows[0].id,
+        existingCustomerIds[0],
         customerName,
         phone || "",
         phoneNormalized || "",
@@ -107,9 +139,22 @@ async function upsertCustomer(data, client, { preserveSource = false } = {}) {
     `SELECT id, full_name, phone, email, budget, interested_property_id,
             preferred_location, customer_type, source, status, created_at, updated_at
      FROM customers WHERE ${conditions.join(" OR ")}
-     ORDER BY created_at ASC LIMIT 1`,
+     ORDER BY created_at ASC`,
     values,
   );
+  const duplicateCustomerIds = [...new Set(duplicate.rows.map((row) => row.id))];
+  if (duplicateCustomerIds.length > 1) {
+    console.warn("Customer upsert identity conflict after insert race.", {
+      stage: "customer_upsert",
+      errorCode: "CUSTOMER_IDENTITY_CONFLICT",
+      matchingCustomerCount: duplicateCustomerIds.length,
+    });
+    throw new HttpError(
+      409,
+      "The phone number and email address match different CRM customers. Verify the contact details or ask an administrator to reconcile the records; no customer records were merged or overwritten.",
+      "CUSTOMER_IDENTITY_CONFLICT",
+    );
+  }
   return duplicate.rows[0] || null;
 }
 
@@ -123,26 +168,26 @@ function normalizeIndianMobile(phone) {
 
 async function findBookingContactCustomers(
   client,
-  { phoneNormalized, nationalMobile, emailNormalized, excludeCustomerId = null },
+  { phoneNormalized, nationalMobile, emailNormalized },
 ) {
   const result = await client.query(
-    `SELECT id
+    `SELECT id,
+            ($1::text IS NOT NULL AND (
+              phone_normalized = $1
+              OR ($3::text IS NOT NULL AND ${customerPhoneTailMatchSql(3)})
+            )) AS phone_match,
+            ($2::text IS NOT NULL AND ${customerEmailNormalizedSql} = $2) AS email_match
      FROM customers
      WHERE (
        ($1::text IS NOT NULL AND phone_normalized = $1)
-       OR ($2::text IS NOT NULL AND email_normalized = $2)
-       OR ($3::text IS NOT NULL AND RIGHT(
-         REGEXP_REPLACE(COALESCE(NULLIF(phone, ''), NULLIF(phone_normalized, ''), ''),
-                        '[^0-9]', '', 'g'),
-         10
-       ) = $3)
+       OR ($2::text IS NOT NULL AND ${customerEmailNormalizedSql} = $2)
+       OR ($3::text IS NOT NULL AND ${customerPhoneTailMatchSql(3)})
      )
-       AND ($4::uuid IS NULL OR id <> $4::uuid)
      ORDER BY created_at ASC
      FOR UPDATE`,
-    [phoneNormalized, emailNormalized, nationalMobile, excludeCustomerId],
+    [phoneNormalized, emailNormalized, nationalMobile],
   );
-  return [...new Set(result.rows.map((row) => row.id))];
+  return result.rows;
 }
 
 export async function syncLeadContactForBooking(id, data, { client = pool } = {}) {
@@ -161,28 +206,65 @@ export async function syncLeadContactForBooking(id, data, { client = pool } = {}
   const emailNormalized = email || null;
   let customerId = lead.customer_id || null;
 
-  const matchingCustomerIds = await findBookingContactCustomers(client, {
+  const matchingCustomers = await findBookingContactCustomers(client, {
     phoneNormalized,
     nationalMobile,
     emailNormalized,
-    excludeCustomerId: customerId,
   });
-  if (customerId && matchingCustomerIds.length) {
+  const phoneCustomerIds = [...new Set(
+    matchingCustomers.filter((row) => row.phone_match).map((row) => row.id),
+  )];
+  const emailCustomerIds = [...new Set(
+    matchingCustomers.filter((row) => row.email_match).map((row) => row.id),
+  )];
+  const matchedCustomerIds = [...new Set([...phoneCustomerIds, ...emailCustomerIds])];
+  const identityConflictMessage = "The phone number and email address match different CRM customers. Verify the contact details or ask an administrator to reconcile the records; no customer records were merged or overwritten.";
+
+  if (phoneCustomerIds.length > 1 || emailCustomerIds.length > 1) {
+    console.warn("Site-visit booking customer identity is ambiguous.", {
+      stage: "customer_identity_resolution",
+      errorCode: "CUSTOMER_IDENTITY_AMBIGUOUS",
+      phoneMatchCount: phoneCustomerIds.length,
+      emailMatchCount: emailCustomerIds.length,
+    });
     throw new HttpError(
       409,
-      "The booking contact details conflict with another CRM customer.",
-      "CUSTOMER_IDENTITY_CONFLICT",
-    );
-  }
-  if (!customerId && matchingCustomerIds.length > 1) {
-    throw new HttpError(
-      409,
-      "The booking contact details match multiple CRM customers.",
+      "The booking contact details match multiple CRM customers. Verify the contact details or ask an administrator to reconcile the records; no customer records were merged or overwritten.",
       "CUSTOMER_IDENTITY_AMBIGUOUS",
     );
   }
-  if (!customerId && matchingCustomerIds.length === 1) {
-    customerId = matchingCustomerIds[0];
+  if (phoneCustomerIds.length && emailCustomerIds.length
+    && phoneCustomerIds[0] !== emailCustomerIds[0]) {
+    console.warn("Site-visit booking customer identity conflict.", {
+      stage: "customer_identity_resolution",
+      errorCode: "CUSTOMER_IDENTITY_CONFLICT",
+      phoneMatchCount: phoneCustomerIds.length,
+      emailMatchCount: emailCustomerIds.length,
+      identifiersMatchSameCustomer: false,
+    });
+    throw new HttpError(
+      409,
+      identityConflictMessage,
+      "CUSTOMER_IDENTITY_CONFLICT",
+    );
+  }
+  const matchedCustomerId = matchedCustomerIds[0] || null;
+  if (customerId && matchedCustomerId && customerId !== matchedCustomerId) {
+    console.warn("Site-visit booking customer identity conflict.", {
+      stage: "customer_identity_resolution",
+      errorCode: "BOOKING_CUSTOMER_LINK_CONFLICT",
+      phoneMatchCount: phoneCustomerIds.length,
+      emailMatchCount: emailCustomerIds.length,
+      linkedCustomerMatched: false,
+    });
+    throw new HttpError(
+      409,
+      "The booking contact details do not match the CRM customer linked to this conversation. Verify the details or ask an administrator to reconcile the records; no customer records were merged or overwritten.",
+      "BOOKING_CUSTOMER_LINK_CONFLICT",
+    );
+  }
+  if (!customerId && matchedCustomerId) {
+    customerId = matchedCustomerId;
   } else if (!customerId && (phoneNormalized || emailNormalized)) {
     const customer = await upsertCustomer({
       ...data,

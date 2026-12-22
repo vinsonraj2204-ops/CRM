@@ -18,7 +18,7 @@ test("AI booking contact updates the Customer linked to the existing Lead", asyn
         return { rowCount: 1, rows: [{ id: leadId, customer_id: customerId }] };
       }
       if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
-        return { rowCount: 0, rows: [] };
+        return { rowCount: 1, rows: [{ id: customerId, phone_match: true, email_match: true }] };
       }
       if (statement.startsWith("UPDATE customers SET")) {
         return { rowCount: 1, rows: [{ id: customerId }] };
@@ -56,7 +56,7 @@ test("AI booking links an unlinked Lead to one existing Customer across +91 form
         return { rowCount: 1, rows: [{ id: leadId, customer_id: null }] };
       }
       if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
-        return { rowCount: 1, rows: [{ id: customerId }] };
+        return { rowCount: 1, rows: [{ id: customerId, phone_match: true, email_match: false }] };
       }
       if (statement.startsWith("UPDATE customers SET")) {
         return { rowCount: 1, rows: [{ id: customerId }] };
@@ -74,7 +74,7 @@ test("AI booking links an unlinked Lead to one existing Customer across +91 form
   }, { client });
 
   const matchQuery = statements.find(({ statement }) => statement.includes("RIGHT("));
-  assert.deepEqual(matchQuery.values, ["9876541990", null, "9876541990", null]);
+  assert.deepEqual(matchQuery.values, ["9876541990", null, "9876541990"]);
   const leadUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE leads SET"));
   assert.equal(leadUpdate.values[1], customerId);
   assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO customers")), false);
@@ -87,7 +87,10 @@ test("AI booking refuses contact details that ambiguously match multiple CRM Cus
         return { rowCount: 1, rows: [{ id: leadId, customer_id: null }] };
       }
       if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
-        return { rowCount: 2, rows: [{ id: customerId }, { id: "another-customer" }] };
+        return { rowCount: 2, rows: [
+          { id: customerId, phone_match: true, email_match: false },
+          { id: "another-customer", phone_match: true, email_match: false },
+        ] };
       }
       throw new Error(`Unexpected query: ${statement}`);
     },
@@ -100,6 +103,176 @@ test("AI booking refuses contact details that ambiguously match multiple CRM Cus
     }, { client }),
     { code: "CUSTOMER_IDENTITY_AMBIGUOUS" },
   );
+});
+
+test("AI booking reuses one existing customer when phone matches and email is new", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, customer_id FROM leads WHERE id = $1 FOR UPDATE")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_id: null }] };
+      }
+      if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
+        return { rowCount: 1, rows: [{ id: customerId, phone_match: true, email_match: false }] };
+      }
+      if (statement.startsWith("UPDATE customers SET")) {
+        return { rowCount: 1, rows: [{ id: customerId }] };
+      }
+      if (statement.startsWith("UPDATE leads SET")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_name: "Rajesh Kumar" }] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await syncLeadContactForBooking(leadId, {
+    customer_name: "Rajesh Kumar",
+    phone: "9876541990",
+    email: "NEW@example.test",
+  }, { client });
+
+  const customerUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE customers SET"));
+  assert.equal(customerUpdate.values[0], customerId);
+  assert.equal(customerUpdate.values[5], "new@example.test");
+  assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO customers")), false);
+});
+
+test("AI booking reuses one existing customer when email matches and phone is new", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, customer_id FROM leads WHERE id = $1 FOR UPDATE")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_id: null }] };
+      }
+      if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
+        return { rowCount: 1, rows: [{ id: customerId, phone_match: false, email_match: true }] };
+      }
+      if (statement.startsWith("UPDATE customers SET")) {
+        return { rowCount: 1, rows: [{ id: customerId }] };
+      }
+      if (statement.startsWith("UPDATE leads SET")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_name: "Rajesh Kumar" }] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await syncLeadContactForBooking(leadId, {
+    customer_name: "Rajesh Kumar",
+    phone: "9876541990",
+    email: "RAJESH@example.test",
+  }, { client });
+
+  const customerUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE customers SET"));
+  const identityQuery = statements.find(({ statement }) => statement.includes("FROM customers") && statement.includes("RIGHT("));
+  assert.equal(customerUpdate.values[0], customerId);
+  assert.equal(customerUpdate.values[3], "9876541990");
+  assert.match(identityQuery.statement, /LOWER\(BTRIM\(COALESCE\(NULLIF\(email_normalized/);
+  assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO customers")), false);
+});
+
+test("AI booking rejects a phone and email that belong to different customers", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, customer_id FROM leads WHERE id = $1 FOR UPDATE")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_id: null }] };
+      }
+      if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
+        return { rowCount: 2, rows: [
+          { id: customerId, phone_match: true, email_match: false },
+          { id: "another-customer", phone_match: false, email_match: true },
+        ] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await assert.rejects(
+    syncLeadContactForBooking(leadId, {
+      customer_name: "Rajesh Kumar",
+      phone: "9876541990",
+      email: "other@example.test",
+    }, { client }),
+    (error) => error.code === "CUSTOMER_IDENTITY_CONFLICT"
+      && error.message.includes("no customer records were merged or overwritten"),
+  );
+  assert.equal(statements.some(({ statement }) => statement.startsWith("UPDATE customers SET")), false);
+  assert.equal(statements.some(({ statement }) => statement.startsWith("UPDATE leads SET")), false);
+});
+
+test("AI booking reports when both contact details match a customer other than the chat's linked customer", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, customer_id FROM leads WHERE id = $1 FOR UPDATE")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_id: customerId }] };
+      }
+      if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
+        return { rowCount: 1, rows: [{
+          id: "another-customer",
+          phone_match: true,
+          email_match: true,
+        }] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await assert.rejects(
+    syncLeadContactForBooking(leadId, {
+      customer_name: "Asha Kumar",
+      phone: "9876541990",
+      email: "asha@example.test",
+    }, { client }),
+    (error) => error.code === "BOOKING_CUSTOMER_LINK_CONFLICT",
+  );
+  assert.equal(statements.some(({ statement }) => statement.startsWith("UPDATE customers SET")), false);
+  assert.equal(statements.some(({ statement }) => statement.startsWith("UPDATE leads SET")), false);
+});
+
+test("AI booking creates a customer when neither normalized contact matches", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT id, customer_id FROM leads WHERE id = $1 FOR UPDATE")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_id: null }] };
+      }
+      if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.startsWith("SELECT id FROM customers WHERE")) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.includes("INSERT INTO customers")) {
+        return { rowCount: 1, rows: [{ id: customerId }] };
+      }
+      if (statement.startsWith("UPDATE customers SET")) {
+        return { rowCount: 1, rows: [{ id: customerId }] };
+      }
+      if (statement.startsWith("UPDATE leads SET")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_name: "Rajesh Kumar" }] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await syncLeadContactForBooking(leadId, {
+    customer_name: "Rajesh Kumar",
+    phone: "+91 98765-41990",
+    email: "RAJESH@example.test",
+  }, { client });
+
+  const insert = statements.find(({ statement }) => statement.includes("INSERT INTO customers"));
+  assert.equal(insert.values[3], "919876541990");
+  assert.equal(insert.values[5], "rajesh@example.test");
+  const leadUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE leads SET"));
+  assert.equal(leadUpdate.values[1], customerId);
 });
 
 test("captured requirement and budget qualify a new lead without regressing later stages", async () => {
@@ -252,4 +425,88 @@ test("lead updates reject duplicate contact details with a conflict error", asyn
     updateLead(leadId, { phone: "+91 98765 43210" }, { client }),
     (error) => error.code === "LEAD_CONTACT_CONFLICT" && error.status === 409,
   );
+});
+
+test("conversation sync reuses a customer when Indian phone formatting and legacy email casing differ", async () => {
+  const statements = [];
+  let insertedCustomer = false;
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.startsWith("SELECT id FROM customers WHERE")) {
+        const supportsNormalizedContacts = statement.includes("RIGHT(")
+          && statement.includes("LOWER(BTRIM(COALESCE(NULLIF(email_normalized");
+        return supportsNormalizedContacts
+          ? { rowCount: 1, rows: [{ id: customerId }] }
+          : { rowCount: 0, rows: [] };
+      }
+      if (statement.includes("INSERT INTO customers")) {
+        insertedCustomer = true;
+        return { rowCount: 1, rows: [{ id: "duplicate-customer" }] };
+      }
+      if (statement.startsWith("UPDATE customers SET")) {
+        return { rowCount: 1, rows: [{ id: customerId }] };
+      }
+      if (statement.startsWith("SELECT id FROM leads WHERE")) {
+        return { rowCount: 1, rows: [{ id: leadId }] };
+      }
+      if (statement.startsWith("UPDATE leads SET")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_name: "Asha Kumar" }] };
+      }
+      if (statement.startsWith("INSERT INTO lead_identities")) {
+        return { rowCount: 1, rows: [] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await upsertLead({
+    customer_name: "Asha Kumar",
+    phone: "+91 98765-41990",
+    email: "  ASHA@Example.Test ",
+    identity: { channel: "live_chat", external_id: "conversation-123" },
+  }, client);
+
+  const customerLookup = statements.find(({ statement }) =>
+    statement.startsWith("SELECT id FROM customers WHERE"));
+  assert.ok(customerLookup.statement.includes("RIGHT("));
+  assert.ok(customerLookup.statement.includes("LOWER(BTRIM(COALESCE(NULLIF(email_normalized"));
+  assert.deepEqual(customerLookup.values, [
+    "919876541990",
+    "9876541990",
+    "asha@example.test",
+  ]);
+  assert.equal(insertedCustomer, false);
+  const customerUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE customers SET"));
+  assert.equal(customerUpdate.values[0], customerId);
+  assert.equal(customerUpdate.values[5], "asha@example.test");
+});
+
+test("conversation sync refuses to merge phone and email matches from different customers", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.startsWith("SELECT id FROM customers WHERE")) {
+        return {
+          rowCount: 2,
+          rows: [{ id: customerId }, { id: "another-customer" }],
+        };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+
+  await assert.rejects(
+    upsertLead({
+      customer_name: "Asha Kumar",
+      phone: "9876541990",
+      email: "other@example.test",
+      identity: { channel: "live_chat", external_id: "conversation-123" },
+    }, client),
+    (error) => error.code === "CUSTOMER_IDENTITY_CONFLICT",
+  );
+  assert.equal(statements.length, 1);
+  assert.equal(statements.some(({ statement }) => statement.startsWith("UPDATE customers")), false);
+  assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO customers")), false);
 });

@@ -151,7 +151,7 @@ test("verified customer booking validation returns the existing visit without cr
   );
 });
 
-test("AI Agent bookings sync contact details to the CRM Lead and Customer", async () => {
+test("AI Agent booking for an existing customer creates another local-property visit without duplicating the customer", async () => {
   const statements = [];
   const customerId = "53c4c6a9-9b15-4f2e-bec0-3bd85af7727e";
   const localPropertyId = "CHN-001";
@@ -168,10 +168,10 @@ test("AI Agent bookings sync contact details to the CRM Lead and Customer", asyn
     async query(statement, values = []) {
       statements.push({ statement, values });
       if (statement.includes("FROM leads WHERE id = $1 FOR UPDATE")) {
-        return { rowCount: 1, rows: [{ id: leadId, customer_id: null, status: "Qualified" }] };
+        return { rowCount: 1, rows: [{ id: leadId, customer_id: customerId, status: "Qualified" }] };
       }
       if (statement.includes("FROM customers") && statement.includes("FOR UPDATE")) {
-        return { rowCount: 0, rows: [] };
+        return { rowCount: 1, rows: [{ id: customerId, phone_match: true, email_match: false }] };
       }
       if (statement.includes("INSERT INTO customers")) {
         return { rowCount: 1, rows: [{ id: customerId }] };
@@ -245,7 +245,7 @@ test("AI Agent bookings sync contact details to the CRM Lead and Customer", asyn
   assert.equal(insert.values[6], "Not Yet Verified");
   assert.equal(insert.values[9], "Porur property location");
   assert.equal(result.availability_status, "Not Yet Verified");
-  assert.ok(customerInsert);
+  assert.equal(customerInsert, undefined);
   assert.equal(leadContactUpdate.values[1], customerId);
   assert.equal(leadContactUpdate.values[4], "919876543210");
   assert.equal(result.lead.customer_name, "Customer Name");
