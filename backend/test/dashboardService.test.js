@@ -16,6 +16,7 @@ test("dashboard overview returns database-backed metrics, distinct pipeline stag
           lead_count: "20",
           qualified_count: "4",
           property_count: "8",
+          demo_property_count: "3",
           active_deal_count: "5",
           negotiation_count: "2",
           pipeline_value: "1200000",
@@ -57,6 +58,8 @@ test("dashboard overview returns database-backed metrics, distinct pipeline stag
   const result = await getDashboardOverview({ database });
 
   assert.equal(result.metrics.lead_count, 20);
+  assert.equal(result.metrics.property_count, 8);
+  assert.equal(result.metrics.demo_property_count, 3);
   assert.equal(result.metrics.pipeline_value, 1200000);
   assert.deepEqual(result.pipeline.map(({ stage, count }) => [stage, count]), [
     ["New opportunities", 6],
@@ -75,6 +78,8 @@ test("dashboard overview returns database-backed metrics, distinct pipeline stag
   assert.ok(pipelineQuery?.includes("COUNT(*)::int AS count"));
   assert.doesNotMatch(pipelineQuery || "", /DISTINCT ON|FROM leads/);
   assert.match(metricsQuery, /FROM deals WHERE archived_at IS NULL/);
+  assert.match(metricsQuery, /FROM properties WHERE archived_at IS NULL\) AS property_count/);
+  assert.match(metricsQuery, /is_demo IS TRUE\) AS demo_property_count/);
   assert.match(pipelineQuery, /FROM deals\s+WHERE archived_at IS NULL/);
   assert.match(pipelineQuery, /LOWER\(BTRIM\(stage\)\)/);
   assert.ok(statements.find((statement) => statement.includes("SELECT v.id, v.lead_id"))

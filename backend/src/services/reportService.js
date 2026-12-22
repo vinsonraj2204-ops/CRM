@@ -26,9 +26,10 @@ export async function getReportSummary({ days = 90, employee_id = "", database =
       [from, to],
     ),
     database.query(
-      `SELECT COUNT(*)::int AS total FROM properties
-       WHERE archived_at IS NULL AND is_demo = FALSE
-         AND created_at >= $1 AND created_at < $2`,
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE is_demo IS TRUE)::int AS demo_total
+       FROM properties
+       WHERE archived_at IS NULL AND created_at >= $1 AND created_at < $2`,
       [from, to],
     ),
     database.query(
@@ -167,6 +168,7 @@ export async function getReportSummary({ days = 90, employee_id = "", database =
       customers: Number(customer.total),
       new_customers: Number(customer.new_customers),
       properties: Number(properties.rows[0].total),
+      demo_properties: Number(properties.rows[0].demo_total),
       deals: Number(deal.total),
       site_visits: Number(visit.total),
       reservations: Number(reservation.total),
@@ -223,7 +225,8 @@ export async function getDashboardOverview({ database = pool } = {}) {
       `SELECT
          (SELECT COUNT(*)::int FROM leads) AS lead_count,
          (SELECT COUNT(*)::int FROM leads WHERE status = 'Qualified') AS qualified_count,
-         (SELECT COUNT(*)::int FROM properties WHERE archived_at IS NULL AND is_demo = FALSE) AS property_count,
+         (SELECT COUNT(*)::int FROM properties WHERE archived_at IS NULL) AS property_count,
+         (SELECT COUNT(*)::int FROM properties WHERE archived_at IS NULL AND is_demo IS TRUE) AS demo_property_count,
          (SELECT COUNT(*)::int FROM deals WHERE archived_at IS NULL AND stage NOT IN ('Closed Won', 'Won', 'Lost')) AS active_deal_count,
          (SELECT COUNT(*)::int FROM deals WHERE archived_at IS NULL AND stage = 'Negotiation') AS negotiation_count,
          (SELECT COALESCE(SUM(amount), 0) FROM deals WHERE archived_at IS NULL AND stage NOT IN ('Closed Won', 'Won', 'Lost')) AS pipeline_value,
@@ -305,6 +308,7 @@ export async function getDashboardOverview({ database = pool } = {}) {
       lead_count: Number(summary.lead_count),
       qualified_count: Number(summary.qualified_count),
       property_count: Number(summary.property_count),
+      demo_property_count: Number(summary.demo_property_count),
       active_deal_count: Number(summary.active_deal_count),
       negotiation_count: Number(summary.negotiation_count),
       pipeline_value: Number(summary.pipeline_value),

@@ -570,7 +570,7 @@ export type CrmActivity = {
 
 export type ReportSummary = {
   period: { from: string; to: string; days: number };
-  totals: { leads: number; customers: number; properties: number; deals: number; site_visits: number; reservations: number; tasks: number };
+  totals: { leads: number; customers: number; properties: number; demo_properties: number; deals: number; site_visits: number; reservations: number; tasks: number };
   deals: { closed_won: number; revenue: number; conversion: number };
   site_visits: { pending: number; assigned: number; confirmed: number; completed: number; cancelled: number };
   reservations: { pending: number; confirmed: number; cancelled: number };
@@ -1030,6 +1030,7 @@ export type DashboardOverview = {
     lead_count: number;
     qualified_count: number;
     property_count: number;
+    demo_property_count: number;
     active_deal_count: number;
     negotiation_count: number;
     pipeline_value: number;

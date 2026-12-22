@@ -11,6 +11,9 @@ test("won deal reporting excludes archived records and groups values by update d
   const database = {
     async query(statement) {
       statements.push(statement);
+      if (statement.includes("AS demo_total")) {
+        return { rows: [{ total: "50", demo_total: "50" }] };
+      }
       return { rows: [{
         total: "0",
         converted: "0",
@@ -38,12 +41,15 @@ test("won deal reporting excludes archived records and groups values by update d
     },
   };
 
-  await getReportSummary({ database });
+  const result = await getReportSummary({ database });
+  assert.equal(result.totals.properties, 50);
+  assert.equal(result.totals.demo_properties, 50);
 
   const dealTotals = statements.find((statement) => statement.includes("AS closed_won"));
   const employeeRevenue = statements.find((statement) => statement.includes("AS revenue\n       FROM users"));
   const monthlyRevenue = statements.find((statement) => statement.includes("AS month") && statement.includes("FROM deals"));
   const dealStages = statements.find((statement) => statement.includes("SELECT stage, COUNT(*)::int AS count"));
+  const propertyTotals = statements.find((statement) => statement.includes("AS demo_total"));
   assert.match(dealTotals, /FROM deals\s+WHERE archived_at IS NULL/);
   assert.match(dealTotals, /updated_at >= \$1 AND updated_at < \$2/);
   assert.match(employeeRevenue, /d\.archived_at IS NULL/);
@@ -52,4 +58,6 @@ test("won deal reporting excludes archived records and groups values by update d
   assert.match(monthlyRevenue, /archived_at IS NULL/);
   assert.match(monthlyRevenue, /COALESCE\(assigned_to, created_by\) = \$3/);
   assert.match(dealStages, /archived_at IS NULL/);
+  assert.match(propertyTotals, /COUNT\(\*\) FILTER \(WHERE is_demo IS TRUE\)::int AS demo_total/);
+  assert.doesNotMatch(propertyTotals, /is_demo = FALSE/);
 });

@@ -11,6 +11,9 @@ import {
 } from "./conversationMessages";
 import { NotificationSoundManager, startNotificationAudioFromGesture } from "./notificationSoundManager";
 
+import shinecorexLogo from "./assets/shinecorex-logo.png";
+import shinecorexWordmarkDark from "./assets/shinecorex-wordmark-dark.png";
+import shinecorexWordmarkLight from "./assets/shinecorex-wordmark-light.png";
 import notificationSoundSource from "./assets/notification.mp3?url";
 
 type Page =
@@ -100,7 +103,7 @@ const nav: { page: Page; icon: IconName }[] = [
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return <div className="brand">
-    <div className="brand-mark"><img src="/assets/shinecorex-logo.png" alt="shinecoreX original logo" /></div>
+    <div className="brand-mark"><img src={shinecorexLogo} alt="ShinecoreX logo" /></div>
     {!compact && <div><b>shinecore<span>X</span></b><small>REAL ESTATE CRM</small></div>}
   </div>;
 }
@@ -393,7 +396,7 @@ function Auth({ onEnter }: { onEnter: (user: CrmUser) => void }) {
       <div className="auth-panel-top">
         <img
           className="auth-company-logo"
-          src={dark ? "/assets/shinecorex-wordmark-dark.png" : "/assets/shinecorex-wordmark-light.png"}
+          src={dark ? shinecorexWordmarkDark : shinecorexWordmarkLight}
           alt="ShinecoreX"
         />
         <button className="auth-theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${dark ? "light" : "dark"} mode`}>
@@ -654,7 +657,7 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram }: { setPa
     </section>
     <div className="reference-metrics">
       <Metric icon="users" label="Total leads" value={String(metrics?.lead_count ?? 0)} delta={`${metrics?.qualified_count ?? 0} qualified`} color="blue"/>
-      <Metric icon="building" label="Total properties" value={String(metrics?.property_count ?? 0)} delta="Active CRM listings" color="violet"/>
+      <Metric icon="building" label="Total properties" value={String(metrics?.property_count ?? 0)} delta={`${metrics?.demo_property_count ?? 0} labelled demo`} color="violet"/>
       <Metric icon="deal" label="Active deals" value={String(metrics?.active_deal_count ?? 0)} delta={`${metrics?.negotiation_count ?? 0} in negotiation`} color="amber"/>
       <Metric icon="chart" label="Open pipeline value" value={money(metrics?.pipeline_value ?? 0)} delta="Across active stages" color="green"/>
     </div>
@@ -4357,7 +4360,7 @@ function Reports() {
       .toUpperCase();
   });
   return <div className="page">
-    <PageHead eyebrow="BUSINESS INTELLIGENCE" title="Reports & analytics" text="Real CRM records, converted to Indian Rupees." />
+    <PageHead eyebrow="BUSINESS INTELLIGENCE" title="Reports & analytics" text="CRM records, converted to Indian Rupees. Demo listings are labelled." />
     <div className="report-filter card"><div><label>REPORT PERIOD<select value={period} onChange={(event) => setPeriod(event.target.value)}><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select></label><label>TEAM<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">All employees</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.display_name}</option>)}</select></label><label>PIPELINE<select><option>All pipelines</option></select></label></div></div>
     {error && <p className="auth-error" role="alert">{error}</p>}
     {loading ? <div className="card booking-empty">Loading CRM reports...</div> :
@@ -4370,7 +4373,7 @@ function Reports() {
         </div>
         <div className="reports-grid">
           <RevenueChart values={chartValues} labels={chartLabels}/>
-          <section className="card source-chart"><div className="section-title"><div><span className="section-kicker">CRM TOTALS</span><h3>Operational mix</h3></div></div><div className="donut large"><div><b>{summary?.totals.customers || 0}</b><span>Total customers</span></div></div><div className="legend two-col"><span><i className="blue"/>Properties<b>{summary?.totals.properties || 0}</b></span><span><i className="violet"/>Bookings<b>{summary?.totals.site_visits || 0}</b></span><span><i className="amber"/>Reservations<b>{summary?.totals.reservations || 0}</b></span><span><i className="green"/>Tasks<b>{summary?.totals.tasks || 0}</b></span></div></section>
+          <section className="card source-chart"><div className="section-title"><div><span className="section-kicker">CRM TOTALS</span><h3>Operational mix</h3></div></div><div className="donut large"><div><b>{summary?.totals.customers || 0}</b><span>Total customers</span></div></div><div className="legend two-col"><span><i className="blue"/>Properties incl. demos<b>{summary?.totals.properties || 0}</b></span><span><i className="amber"/>Demo properties<b>{summary?.totals.demo_properties || 0}</b></span><span><i className="violet"/>Bookings<b>{summary?.totals.site_visits || 0}</b></span><span><i className="amber"/>Reservations<b>{summary?.totals.reservations || 0}</b></span><span><i className="green"/>Tasks<b>{summary?.totals.tasks || 0}</b></span></div></section>
         </div>
         <section className="card performance-table"><div className="section-title"><div><span className="section-kicker">TEAM PERFORMANCE</span><h3>Employee results</h3></div></div><table><thead><tr><th>Employee</th><th>Bookings</th><th>Reservations</th><th>Completed tasks</th><th>Won deal value</th></tr></thead><tbody>{topEmployees.map((employee) => <tr key={employee.employee_id}><td><b>{employee.employee_name}</b></td><td>{employee.bookings}</td><td>{employee.reservations}</td><td>{employee.completed_tasks}</td><td><b>{formatINR(employee.revenue)}</b></td></tr>)}</tbody></table></section>
       </>}
