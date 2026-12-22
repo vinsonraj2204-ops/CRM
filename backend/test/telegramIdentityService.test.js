@@ -325,7 +325,7 @@ test("phone verification preserves an unverified Telegram lead with booking hist
   assert.match(notificationUpdate.statement, /conversation_id = \$3/);
 });
 
-test("booking lookup last-four verification can switch an existing verified Telegram mapping", async () => {
+test("booking lookup phone and Booking ID verification can switch an existing verified Telegram mapping", async () => {
   const statements = [];
   const client = {
     async query(statement, values = []) {
@@ -365,7 +365,7 @@ test("booking lookup last-four verification can switch an existing verified Tele
     chatId: "test-chat",
     conversationId: "test-conversation",
     leadId,
-    linkedVia: "telegram_booking_lookup_phone_last4",
+    linkedVia: "telegram_booking_lookup_phone_and_reference",
     allowVerifiedCustomerSwitch: true,
     database,
     now: new Date("2026-01-01T00:00:00.000Z"),

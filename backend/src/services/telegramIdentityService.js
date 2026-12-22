@@ -181,6 +181,7 @@ async function attachTelegramIdentity({
       "telegram_booking_lookup_phone_last4",
       "telegram_customer_full_phone",
       "telegram_booking_lookup_full_phone",
+      "telegram_booking_lookup_phone_and_reference",
     ].includes(linkedVia);
   const existingVerifiedIdentity = await client.query(
     `SELECT external_id FROM lead_identities
