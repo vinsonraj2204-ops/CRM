@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   integrationBookingSchema,
   integrationConversationSchema,
+  integrationConversationHandoffSchema,
   dealSchema,
   dealQuerySchema,
   dealUpdateSchema,
@@ -49,6 +50,16 @@ test("AI Agent booking input rejects malformed property IDs and times", () => {
   });
 
   assert.equal(parsed.success, false);
+});
+
+test("integration handoffs accept an optional bounded callback summary", () => {
+  assert.deepEqual(integrationConversationHandoffSchema.parse(undefined), {});
+  assert.deepEqual(
+    integrationConversationHandoffSchema.parse({ question: "  Callback request for Porur  " }),
+    { question: "Callback request for Porur" },
+  );
+  assert.equal(integrationConversationHandoffSchema.safeParse({ question: "x".repeat(4001) }).success, false);
+  assert.equal(integrationConversationHandoffSchema.safeParse({ unexpected: true }).success, false);
 });
 
 test("AI Agent booking input requires a valid customer email address", () => {

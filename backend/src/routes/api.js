@@ -64,7 +64,7 @@ import {
   syncConversation,
 } from "../services/conversationService.js";
 import { loginSchema, registerAccountSchema, emailOtpSchema, emailSchema, passwordResetSchema,
-  integrationBookingSchema, integrationConversationSchema,
+  integrationBookingSchema, integrationConversationSchema, integrationConversationHandoffSchema,
   customerAssistanceSchema, notificationAssignmentSchema, leadSchema,
   leadQuerySchema, leadUpdateSchema, dealQuerySchema, dealSchema, dealUpdateSchema, emailHistoryQuerySchema, taskQuerySchema, taskSchema, taskUpdateSchema, taskNoteSchema, calendarEventsQuerySchema, calendarEventSchema, calendarEventUpdateSchema, propertyQuerySchema, propertySchema, propertyUpdateSchema, siteVisitQuerySchema,
   siteVisitSchema, siteVisitUpdateSchema, reservationQuerySchema, reservationSchema,
@@ -489,8 +489,9 @@ router.patch("/integrations/real-estate/conversations/:id/site-visits/:visitId",
 router.post("/integrations/real-estate/conversations/:id/site-visit-bookings", authenticate,
   requireIntegration, parseBody(integrationBookingSchema), asyncHandler(postIntegrationBooking));
 router.post("/integrations/real-estate/conversations/:id/handoff", authenticate, requireIntegration,
+  parseBody(integrationConversationHandoffSchema),
   asyncHandler(async (request, response) => {
-    const result = await requestConversationHandoff(request.params.id);
+    const result = await requestConversationHandoff(request.params.id, request.body.question || null);
     if (!result) throw new HttpError(404, "Conversation not found.", "CONVERSATION_NOT_FOUND");
     response.json({ success: true, data: { control: result } });
   }));

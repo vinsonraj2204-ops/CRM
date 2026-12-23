@@ -366,6 +366,10 @@ export const integrationConversationSchema = z.object({
   { message: "The conversation identity channel must match the conversation channel.", path: ["identity", "channel"] },
 );
 
+export const integrationConversationHandoffSchema = z.object({
+  question: z.string().trim().min(1).max(4000).optional(),
+}).strict().default({});
+
 const integrationBookingPropertySnapshotSchema = z.object({
   property_id: z.string().trim().min(1).max(100),
   property_name: z.string().trim().min(1).max(180),
