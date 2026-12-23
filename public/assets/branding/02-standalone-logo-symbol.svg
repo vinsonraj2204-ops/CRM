@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+
+  <defs>
+    <linearGradient id="silverGrad" x1="0.1" y1="0.0" x2="0.9" y2="1.0">
+      <stop offset="0%" stop-color="#B8BDC2"/>
+      <stop offset="35%" stop-color="#ECEEF0"/>
+      <stop offset="70%" stop-color="#C0C5CA"/>
+      <stop offset="100%" stop-color="#969BA1"/>
+    </linearGradient>
+    <linearGradient id="electricBlueGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0E7EEB"/>
+      <stop offset="100%" stop-color="#0969D1"/>
+    </linearGradient>
+    <linearGradient id="lightModeRightGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0A3B7A"/>
+      <stop offset="100%" stop-color="#0D4B94"/>
+    </linearGradient>
+    <linearGradient id="cardSilverBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E8EAED"/>
+      <stop offset="45%" stop-color="#C5C9CE"/>
+      <stop offset="80%" stop-color="#E2E4E7"/>
+      <stop offset="100%" stop-color="#B4B9BF"/>
+    </linearGradient>
+  </defs>
+
+<g transform="translate(-26, 11.25)">
+  <path fill="#061639" d="M 171.5 3.5 L 45.5 67.0 L 95.5 105.0 L 102.5 91.5 L 72.5 68.5 L 137.5 37.5 L 126.0 57.5 Q 136.5 55.5 145.86 52.0 Z"/>
+  <path fill="#061639" d="M 70.5 92.5 L 80.5 100.0 L 67.5 119.0 L 86.5 119.0 L 79.5 134.0 L 40.5 134.0 Z"/>
+  <path fill="url(#electricBlueGrad)" d="M 126.0 57.0 Q 136.5 55.0 145.86 51.5 L 102.5 134.0 L 85.5 134.0 L 107.0 91.0 L 89.0 66.0 L 103.5 58.0 L 116.5 73.5 Z"/>
+  <path fill="url(#silverGrad)" d="M 129.0 92.5 L 161.5 134.0 L 139.5 134.0 L 121.0 108.5 Z"/>
+</g>
+</svg>

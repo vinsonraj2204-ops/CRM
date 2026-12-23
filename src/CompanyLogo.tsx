@@ -1,9 +1,9 @@
 type CompanyLogoVariant = "light" | "dark" | "symbol";
 
 const logoSources: Record<CompanyLogoVariant, string> = {
-  light: "/assets/branding/wordmark-only-2600px.png",
-  dark: "/assets/branding/website-header-logo-2600px.png",
-  symbol: "/assets/branding/standalone-logo-symbol-2048px.png",
+  light: "/assets/branding/03-horizontal-logo.svg",
+  dark: "/assets/branding/14-website-header-horizontal-light.svg",
+  symbol: "/assets/branding/02-standalone-logo-symbol.svg",
 };
 
 export function CompanyLogo({
