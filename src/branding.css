@@ -1,0 +1,81 @@
+.company-logo {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.sidebar-brand .brand {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.brand-lockup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-company-logo {
+  width: 132px;
+}
+
+.brand-lockup small {
+  color: #8193b6;
+  font-size: 7px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  margin-left: 2px;
+}
+
+.brand-symbol-tile {
+  background: #fff;
+  border: 1px solid rgba(255, 255, 255, .18);
+}
+
+.brand-mark .company-logo {
+  position: static;
+  width: 27px;
+  height: 27px;
+  max-width: 100%;
+  transform: none;
+}
+
+.auth-company-logo {
+  filter: none;
+}
+
+.header-company-logo {
+  width: 116px;
+  flex: none;
+}
+
+.reference-welcome .dashboard-company-logo {
+  position: absolute;
+  right: 12%;
+  top: 50%;
+  width: 220px;
+  transform: translateY(-50%);
+  opacity: .94;
+  z-index: 1;
+}
+
+@media (max-width: 850px) {
+  .reference-welcome .dashboard-company-logo {
+    right: 4%;
+    width: 170px;
+  }
+}
+
+@media (max-width: 600px) {
+  .reference-welcome .dashboard-company-logo {
+    display: none;
+  }
+
+  .header-company-logo {
+    width: 102px;
+  }
+}

@@ -1,6 +1,7 @@
 import { FormEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { io } from "socket.io-client";
 import "./auth.css";
+import { CompanyLogo } from "./CompanyLogo";
 import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
 import { ReadableData } from "./ReadableData";
 import {
@@ -100,8 +101,9 @@ const nav: { page: Page; icon: IconName }[] = [
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return <div className="brand">
-    <div className="brand-mark"><img src="/shinecorex-logo.png" alt="ShinecoreX logo" /></div>
-    {!compact && <div><b>shinecore<span>X</span></b><small>REAL ESTATE CRM</small></div>}
+    {compact
+      ? <div className="brand-mark brand-symbol-tile"><CompanyLogo variant="symbol" alt="ShinecoreX symbol" /></div>
+      : <div className="brand-lockup"><CompanyLogo variant="dark" className="sidebar-company-logo" /><small>REAL ESTATE CRM</small></div>}
   </div>;
 }
 
@@ -391,11 +393,7 @@ function Auth({ onEnter }: { onEnter: (user: CrmUser) => void }) {
     </section>
     <section className="auth-panel-premium">
       <div className="auth-panel-top">
-        <img
-          className="auth-company-logo"
-          src="/shinecorex-logo.png"
-          alt="ShinecoreX"
-        />
+        <CompanyLogo variant={dark ? "dark" : "light"} className="auth-company-logo" />
         <button className="auth-theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${dark ? "light" : "dark"} mode`}>
           <Icon name={dark ? "sun" : "moon"} size={16} />
           <span>{dark ? "Light" : "Dark"}</span>
@@ -650,6 +648,7 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram }: { setPa
     {error && <p className="auth-error" role="alert">{error}</p>}
     <section className="reference-welcome">
       <div className="reference-welcome-art"/>
+      <CompanyLogo variant="dark" className="dashboard-company-logo" />
       <div className="reference-welcome-copy"><span>SALES WORKSPACE</span><h2>Welcome back, {employeeName || "Team"}.</h2><p>You have {metrics?.active_deal_count ?? 0} active deals. Review your pipeline and pick up the latest site visit requests.</p><button onClick={() => setPage("Bookings")}><Icon name="calendar" size={15}/> Review bookings <Icon name="arrow" size={14}/></button></div>
     </section>
     <div className="reference-metrics">
@@ -6032,7 +6031,7 @@ function App() {
   };
   return <div className={`app-shell ${dark?"dark":""} ${collapsed?"is-collapsed":""}`}>
     <aside className={`sidebar ${mobileOpen?"mobile-open":""}`}><div className="sidebar-brand"><Brand compact={collapsed}/><button onClick={()=>setCollapsed(!collapsed)}><Icon name="menu"/></button></div><div className="role-pill"><span>{user.role.toUpperCase()} WORKSPACE</span></div><nav>{nav.filter(x=>!employee||!["Employees","Settings"].includes(x.page)).map(item=><button key={item.page} className={page===item.page?"active":""} onClick={()=>{setPage(item.page);setMobileOpen(false)}} title={item.page}><Icon name={item.icon}/>{!collapsed&&<span>{item.page}</span>}</button>)}</nav><div className="sidebar-bottom"><div className="user-mini"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)}/>{!collapsed&&<div><b>{user.display_name}</b><span>{user.role}</span></div>}{!collapsed&&<button onClick={logout} title="Sign out"><Icon name="logout" size={16}/></button>}</div></div></aside>
-    <main className="workspace"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Icon name="menu"/></button><div className="breadcrumbs"><span>shinecoreX</span><Icon name="arrow" size={12}/><b>{title}</b></div><div className="top-actions"><div className="global-search"><Icon name="search"/><input placeholder="Search anything..." disabled/><kbd>⌘ K</kbd></div><button onClick={()=>setDark(!dark)} aria-label="Toggle theme"><Icon name={dark?"sun":"moon"}/></button><button className="bell-button" onClick={()=>setPage("Notifications")} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Icon name="bell"/>{unreadNotifications > 0 && <i/>}</button><div className="top-profile"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{user.display_name}</b><span>{user.role}</span></div></div></div></header><div className="workspace-scroll">{content[page]}</div></main>
+    <main className="workspace"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Icon name="menu"/></button><div className="breadcrumbs"><CompanyLogo variant={dark ? "dark" : "light"} className="header-company-logo"/><Icon name="arrow" size={12}/><b>{title}</b></div><div className="top-actions"><div className="global-search"><Icon name="search"/><input placeholder="Search anything..." disabled/><kbd>⌘ K</kbd></div><button onClick={()=>setDark(!dark)} aria-label="Toggle theme"><Icon name={dark?"sun":"moon"}/></button><button className="bell-button" onClick={()=>setPage("Notifications")} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Icon name="bell"/>{unreadNotifications > 0 && <i/>}</button><div className="top-profile"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{user.display_name}</b><span>{user.role}</span></div></div></div></header><div className="workspace-scroll">{content[page]}</div></main>
     {mobileOpen&&<button className="mobile-scrim" onClick={()=>setMobileOpen(false)}/>}
     {modal&&<Modal type={modal} close={closeModal} onCreated={onCreated} properties={propertyOptions} property={editingProperty ?? undefined}/>}
     {telegramEmployeeLinkOpen&&<TelegramEmployeeLinkDialog close={()=>setTelegramEmployeeLinkOpen(false)}/>}
