@@ -16,6 +16,7 @@ const {
   migrateLegacyTelegramState,
   parseTelegramCommand,
   shouldProcessTelegramWithAi,
+  shouldInterruptTelegramBookingLookup,
   shouldShowTelegramTypingIndicator,
   sendPersistedTelegramCommandReply,
 } = await import("../src/controllers/communicationController.js");
@@ -102,6 +103,16 @@ test("Telegram AI processing is disabled for human-controlled and waiting conver
   assert.equal(shouldProcessTelegramWithAi({ mode: "ai", waiting_for_employee: false }), true);
   assert.equal(shouldProcessTelegramWithAi({ mode: "human", waiting_for_employee: false }), false);
   assert.equal(shouldProcessTelegramWithAi({ mode: "ai", waiting_for_employee: true }), false);
+});
+
+test("natural greetings and property searches interrupt stale booking-name verification", () => {
+  assert.equal(shouldInterruptTelegramBookingLookup("Hi", "booking_lookup_name"), true);
+  assert.equal(
+    shouldInterruptTelegramBookingLookup("Looking for a property in Porur", "booking_lookup_name"),
+    true,
+  );
+  assert.equal(shouldInterruptTelegramBookingLookup("Josh Kumar", "booking_lookup_name"), false);
+  assert.equal(shouldInterruptTelegramBookingLookup("Hi", "ask_name"), false);
 });
 
 test("persisted Telegram command replies remain deliverable after a handoff switches mode to human", async () => {

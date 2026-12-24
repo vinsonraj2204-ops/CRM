@@ -13,6 +13,7 @@ const {
   encryptTelegramSecret,
   ensureTelegramWebhook,
   getTelegramConfiguration,
+  maskTelegramChatId,
   registerTelegramWebhook,
   sendTelegramMedia,
   telegramApiRequest,
@@ -28,6 +29,12 @@ test("Telegram conversation IDs remain deterministic and channel-specific", () =
   assert.equal(stableConversationId("telegram", "12345"), first);
   assert.notEqual(stableConversationId("telegram", "12346"), first);
   assert.notEqual(stableConversationId("email", "12345"), first);
+});
+
+test("Telegram chat identifiers are masked for diagnostics", () => {
+  assert.equal(maskTelegramChatId("123456789"), "*****6789");
+  assert.equal(maskTelegramChatId("42"), "**");
+  assert.equal(maskTelegramChatId(null), null);
 });
 
 test("Telegram secrets encrypt, decrypt, and reject tampering", () => {

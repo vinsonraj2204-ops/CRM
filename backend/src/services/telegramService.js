@@ -6,6 +6,14 @@ import { pool } from "../db/pool.js";
 const API_BASE = "https://api.telegram.org";
 export const telegramBotCommands = [];
 
+export function maskTelegramChatId(chatId) {
+  const value = String(chatId ?? "");
+  if (!value) return null;
+  return value.length > 4
+    ? `${"*".repeat(value.length - 4)}${value.slice(-4)}`
+    : "*".repeat(value.length);
+}
+
 async function setTelegramCommands(token) {
   const result = await telegramRequest(token, "setMyCommands", { commands: telegramBotCommands });
   if (result !== true) {
@@ -82,6 +90,16 @@ function webhookUrlIsConfigured() {
 }
 
 async function telegramRequest(token, method, parameters = {}) {
+  const maskedChatId = parameters.chat_id === undefined
+    ? null
+    : maskTelegramChatId(parameters.chat_id);
+  const isMessageSend = ["sendMessage", "sendPhoto", "sendDocument"].includes(method);
+  if (isMessageSend) {
+    console.info("[TELEGRAM] Outgoing API request attempted.", {
+      method,
+      chatId: maskedChatId,
+    });
+  }
   let response;
   try {
     response = await fetch(`${API_BASE}/bot${token}/${method}`, {
@@ -91,7 +109,14 @@ async function telegramRequest(token, method, parameters = {}) {
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
-  } catch {
+  } catch (error) {
+    if (isMessageSend) {
+      console.error("[TELEGRAM] Outgoing API request failed before response.", {
+        method,
+        chatId: maskedChatId,
+        errorCode: error?.name || "TELEGRAM_API_UNAVAILABLE",
+      });
+    }
     throw new HttpError(502, `Telegram ${method} request failed. Check the server's outbound connection.`, "TELEGRAM_API_UNAVAILABLE");
   }
 
@@ -99,7 +124,23 @@ async function telegramRequest(token, method, parameters = {}) {
   try {
     result = await response.json();
   } catch {
+    if (isMessageSend) {
+      console.error("[TELEGRAM] Outgoing API response was invalid.", {
+        method,
+        chatId: maskedChatId,
+        httpStatus: response.status,
+        errorCode: "TELEGRAM_API_INVALID_RESPONSE",
+      });
+    }
     throw new HttpError(502, `Telegram ${method} returned an invalid response.`, "TELEGRAM_API_INVALID_RESPONSE");
+  }
+  if (isMessageSend) {
+    console.info("[TELEGRAM] Outgoing API response received.", {
+      method,
+      chatId: maskedChatId,
+      httpStatus: response.status,
+      telegramOk: result?.ok === true,
+    });
   }
   if (!response.ok || result?.ok !== true) {
     if (method === "getMe" && [401, 404].includes(response.status)) {
@@ -108,6 +149,15 @@ async function telegramRequest(token, method, parameters = {}) {
     const description = typeof result?.description === "string"
       ? result.description.replace(/[\r\n]/g, " ").slice(0, 160)
       : "Unknown Telegram API error";
+    if (isMessageSend) {
+      console.error("[TELEGRAM] Outgoing API delivery rejected.", {
+        method,
+        chatId: maskedChatId,
+        httpStatus: response.status,
+        errorCode: `TELEGRAM_${method.toUpperCase()}_FAILED`,
+        reason: description,
+      });
+    }
     throw new HttpError(
       502,
       `Telegram ${method} failed with HTTP ${response.status}: ${description}.`,
@@ -194,10 +244,24 @@ async function storedCredentials({ allowUnconnected = false } = {}) {
 }
 
 export async function getTelegramBotToken() {
-  const credentials = await storedCredentials();
+  let credentials;
+  try {
+    credentials = await storedCredentials();
+  } catch (error) {
+    console.error("[TELEGRAM] Outgoing bot credentials unavailable.", {
+      errorCode: error?.code || error?.name || "TELEGRAM_CREDENTIALS_UNAVAILABLE",
+    });
+    throw error;
+  }
   if (!credentials?.token) {
+    console.error("[TELEGRAM] Outgoing bot credentials are not configured.", {
+      errorCode: "TELEGRAM_NOT_CONFIGURED",
+    });
     throw new HttpError(503, "Telegram delivery is not configured.", "TELEGRAM_NOT_CONFIGURED");
   }
+  console.info("[TELEGRAM] Outgoing bot credentials resolved.", {
+    source: credentials.source,
+  });
   return credentials.token;
 }
 

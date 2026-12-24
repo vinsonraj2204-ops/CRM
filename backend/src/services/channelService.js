@@ -3,7 +3,11 @@ import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
 import { sendEmail } from "./emailDeliveryService.js";
 import { havenCustomerEmailHtml, havenLogoEmailBlock } from "./emailTemplate.js";
-import { getTelegramBotToken, telegramApiRequest } from "./telegramService.js";
+import {
+  getTelegramBotToken,
+  maskTelegramChatId,
+  telegramApiRequest,
+} from "./telegramService.js";
 import { stableConversationId } from "./conversationIdentity.js";
 
 export async function sendChannelMessage(
@@ -101,19 +105,42 @@ export async function sendChannelMessage(
     }
   } else if (conversation.channel === "telegram") {
     if (!conversation.external_id) {
+      console.error("[TELEGRAM] Customer reply has no original chat identity.", {
+        conversationId,
+        messageId,
+        errorCode: "TELEGRAM_CHAT_MISSING",
+      });
       throw new HttpError(409, "This Telegram conversation has no chat identity.", "TELEGRAM_CHAT_MISSING");
     }
-    const sentMessage = await telegramApiRequest(
-      await getTelegramBotToken(),
-      "sendMessage",
-      {
-        chat_id: conversation.external_id,
-        text: content,
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-      },
-    );
+    console.info("[TELEGRAM] Customer reply send attempted.", {
+      conversationId,
+      messageId,
+      chatId: maskTelegramChatId(conversation.external_id),
+    });
+    let sentMessage;
+    try {
+      sentMessage = await telegramApiRequest(
+        await getTelegramBotToken(),
+        "sendMessage",
+        {
+          chat_id: conversation.external_id,
+          text: content,
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        },
+      );
+    } catch (error) {
+      console.error("[TELEGRAM] Customer reply delivery failed.", {
+        conversationId,
+        messageId,
+        chatId: maskTelegramChatId(conversation.external_id),
+        errorCode: error?.code || error?.name || "TELEGRAM_DELIVERY_FAILED",
+        httpStatus: error?.status || null,
+      });
+      throw error;
+    }
     console.info("[TELEGRAM] Message delivery succeeded.", {
       messageId,
+      chatId: maskTelegramChatId(conversation.external_id),
       telegramMessageId: sentMessage?.message_id || null,
     });
     if (Array.isArray(propertyImages)) {

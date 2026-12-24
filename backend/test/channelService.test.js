@@ -55,6 +55,62 @@ test("Telegram replies resolve the mapped chat and send the real message body", 
   }
 });
 
+test("simultaneous customer replies use their own Telegram chat identities", async () => {
+  const originalQuery = pool.query;
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  const chatsByLead = { "lead-one": "111111", "lead-two": "222222" };
+  const conversationsById = new Map(
+    Object.entries(chatsByLead).map(([leadId, chatId]) => [
+      stableConversationId("telegram", chatId),
+      leadId,
+    ]),
+  );
+  pool.query = async (statement, values = []) => {
+    if (statement.includes("SELECT delivery_status")) {
+      return { rowCount: 1, rows: [{ delivery_status: "queued", channel: "telegram" }] };
+    }
+    if (statement.includes("SELECT c.channel, c.subject")) {
+      return {
+        rowCount: 1,
+        rows: [{ channel: "telegram", lead_id: conversationsById.get(values[0]) }],
+      };
+    }
+    if (statement.includes("SELECT external_id FROM lead_identities")) {
+      return { rowCount: 1, rows: [{ external_id: chatsByLead[values[0]] }] };
+    }
+    if (statement.includes("token_encrypted, webhook_secret_encrypted")) {
+      return { rowCount: 0, rows: [] };
+    }
+    return { rowCount: 1, rows: [] };
+  };
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({
+      ok: true,
+      result: { message_id: requests.length },
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    await Promise.all([
+      sendChannelMessage(stableConversationId("telegram", "111111"), "901", "Reply one."),
+      sendChannelMessage(stableConversationId("telegram", "222222"), "902", "Reply two."),
+    ]);
+
+    const sentMessages = requests
+      .filter(({ url }) => url.endsWith("/sendMessage"))
+      .map(({ body }) => [body.text, body.chat_id]);
+    assert.deepEqual(sentMessages.sort(), [
+      ["Reply one.", "111111"],
+      ["Reply two.", "222222"],
+    ]);
+  } finally {
+    pool.query = originalQuery;
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Telegram webhook update claims distinguish first delivery from duplicates", async () => {
   const originalQuery = pool.query;
   const results = [{ rowCount: 1 }, { rowCount: 0 }];
@@ -95,7 +151,8 @@ test("Telegram send errors are surfaced instead of reporting successful delivery
   try {
     await assert.rejects(
       sendChannelMessage(conversationId, "901", "Message that cannot be delivered"),
-      (error) => error.code === "TELEGRAM_SENDMESSAGE_FAILED",
+      (error) => error.code === "TELEGRAM_SENDMESSAGE_FAILED"
+        && error.message.includes("HTTP 400: chat not found"),
     );
   } finally {
     pool.query = originalQuery;
