@@ -13,6 +13,9 @@ const {
   formatTelegramInvalidLocationReply,
   formatTelegramUnsupportedCityReply,
   formatTelegramPromptReply,
+  formatTelegramGreetingReply,
+  parseTelegramGreetingName,
+  shouldInterruptTelegramGreetingName,
   formatTelegramInventoryReply,
   getAvailableChennaiLocalities,
   getUnsupportedListedCity,
@@ -29,6 +32,7 @@ const now = new Date("2026-03-20T12:00:00.000Z");
 test("greetings are classified without allowing a property query", () => {
   const intent = classifyTelegramMessage("Hi");
   assert.equal(intent.intent, "greeting");
+  assert.deepEqual(intent.filters, {});
   assert.equal(shouldSearchTelegramProperties(intent.intent, intent.filters), false);
   const greeting = formatTelegramPromptReply(intent.intent);
   assert.match(greeting, /welcome to haven real estate/i);
@@ -40,6 +44,69 @@ test("greetings are classified without allowing a property query", () => {
   assert.equal(classifyTelegramMessage("What's your process?").intent, "other");
   assert.equal(classifyTelegramMessage("Yeah").filters.location, undefined);
   assert.equal(classifyTelegramMessage("Yeah").intent, "other");
+});
+
+test("Telegram greeting name parsing accepts named replies and rejects property requests", () => {
+  for (const [message, expected] of [
+    ["Ajith", "Ajith"],
+    ["I'm Ajith", "Ajith"],
+    ["I am Ajith", "Ajith"],
+    ["my name is Ajith", "Ajith"],
+    ["this is Ajith", "Ajith"],
+    ["en peru Ajith", "Ajith"],
+  ]) {
+    assert.equal(parseTelegramGreetingName(message), expected, message);
+  }
+  for (const message of [
+    "I'm looking for a flat",
+    "2 BHK in Velachery",
+    "/book",
+    "/human",
+    "Hi",
+  ]) {
+    assert.equal(parseTelegramGreetingName(message), null, message);
+  }
+  const searchWithoutLocation = classifyTelegramMessage("I'm looking for a flat");
+  assert.equal(searchWithoutLocation.intent, "property_search");
+  assert.equal(searchWithoutLocation.filters.location, undefined);
+  assert.equal(formatTelegramGreetingReply("Ajith"), "Hi! Welcome to HAVEN Real Estate. How can I help you today?");
+  assert.doesNotMatch(formatTelegramGreetingReply("Ajith"), /may i know your name/i);
+});
+
+test("greeting name collection yields to commands and property requests", () => {
+  assert.equal(shouldInterruptTelegramGreetingName("I'm Ajith", {
+    intent: "property_search",
+  }), false);
+  assert.equal(shouldInterruptTelegramGreetingName("2 BHK in Velachery", {
+    intent: "property_search",
+  }), true);
+  assert.equal(shouldInterruptTelegramGreetingName("I'm looking for a flat", {
+    intent: "property_search",
+  }), true);
+  assert.equal(shouldInterruptTelegramGreetingName("/book", {
+    parsedCommand: { name: "/book" },
+  }), true);
+  assert.equal(shouldInterruptTelegramGreetingName("/human", {
+    parsedCommand: { name: "/human" },
+  }), true);
+});
+
+test("a known customer name survives Telegram state hydration and is not requested again", () => {
+  const persistedState = {
+    customerName: "Ajith",
+    customerVerificationVersion: 3,
+    pendingAction: null,
+    updated_at: now.toISOString(),
+    filters: {},
+  };
+  const refreshedState = resolveTelegramSearchState({
+    message: "Hi",
+    storedState: persistedState,
+    now,
+  }).state;
+  assert.equal(refreshedState.customerName, "Ajith");
+  assert.equal(refreshedState.pendingAction, null);
+  assert.doesNotMatch(formatTelegramGreetingReply(refreshedState.customerName), /may i know your name/i);
 });
 
 test("Indian mobile number replies are never classified as property-search requests", () => {

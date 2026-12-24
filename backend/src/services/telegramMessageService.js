@@ -14,8 +14,8 @@ const locationStopWords = new Set([
   "a", "about", "all", "an", "and", "any", "anything", "apartment",
   "apartments", "available", "below", "bedroom", "bedrooms", "bhk", "browse",
   "budget", "buy", "can", "cheaper", "could", "do", "does", "find", "first",
-  "flat", "flats", "for", "fourth", "help", "home", "homes", "house", "houses",
-  "how", "i", "in", "is", "it", "less", "list", "location", "looking", "me",
+  "flat", "flats", "for", "fourth", "help", "hello", "hey", "hi", "home", "homes", "house", "houses",
+  "how", "i", "i'm", "i’m", "im", "am", "in", "is", "it", "less", "list", "location", "looking", "me",
   "more", "my", "near", "next", "no", "of", "ok", "okay", "one", "option",
   "or", "other", "please", "process", "property", "properties", "purchase",
   "second", "search", "sell", "show", "something", "suggest", "sure", "surprise",
@@ -80,6 +80,44 @@ function parseLocation(text) {
     .filter((word) => word && !locationStopWords.has(word) && !/^\d+$/.test(word));
   if (!candidates.length || candidates.length > 4) return null;
   return candidates.map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
+}
+
+export function parseTelegramGreetingName(message) {
+  const text = typeof message === "string" ? message.trim() : "";
+  if (!text || text.startsWith("/")) return null;
+  const namePrefix = /^(?:my\s+name\s+is|this\s+is|i\s+am|i['’]m|en\s+peru)\s+(.+)$/i;
+  const prefixed = namePrefix.exec(text);
+  const candidate = (prefixed ? prefixed[1] : text)
+    .replace(/[.!?]+$/, "")
+    .trim()
+    .replace(/\s+/g, " ");
+  if (
+    !candidate
+    || candidate.length > 100
+    || !/^[A-Za-z][A-Za-z.'’-]*(?:\s+[A-Za-z][A-Za-z.'’-]*){0,3}$/.test(candidate)
+  ) return null;
+  const parts = candidate.split(" ");
+  const nonNameWords = new Set([
+    "a", "am", "an", "and", "apartment", "are", "buy", "buying", "flat", "for",
+    "hello", "hey", "hi", "home", "house", "i", "is", "know", "looking", "may",
+    "my", "name", "near", "no", "property", "rent", "renting", "sell", "selling",
+    "searching", "this", "to", "villa", "want", "yes", "you",
+  ]);
+  if (parts.some((part) => nonNameWords.has(part.toLowerCase()))) return null;
+  return parts
+    .map((part) => `${part[0].toUpperCase()}${part.slice(1).toLowerCase()}`)
+    .join(" ");
+}
+
+export function shouldInterruptTelegramGreetingName(message, {
+  parsedCommand = null,
+  intent = null,
+  reset = false,
+  globalIntent = null,
+} = {}) {
+  if (parsedCommand) return true;
+  if (parseTelegramGreetingName(message)) return false;
+  return intent === "property_search" || reset || Boolean(globalIntent);
 }
 
 export function extractTelegramFilters(message, command = null) {
@@ -365,6 +403,12 @@ export function formatTelegramPromptReply(intent, filters = {}) {
       : "Which area or locality should I search in? You can also include a budget and property type.";
   }
   return null;
+}
+
+export function formatTelegramGreetingReply(customerName = null) {
+  return customerName
+    ? "Hi! Welcome to HAVEN Real Estate. How can I help you today?"
+    : formatTelegramPromptReply("greeting");
 }
 
 export async function getTelegramSearchState(chatId, { database = pool } = {}) {

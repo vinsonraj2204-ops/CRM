@@ -87,6 +87,8 @@ import {
   formatTelegramPropertyDetails,
   formatTelegramUnsupportedCityReply,
   formatTelegramPromptReply,
+  formatTelegramGreetingReply,
+  shouldInterruptTelegramGreetingName,
   getAvailableChennaiLocalities,
   getUnsupportedListedCity,
   getTelegramSearchState,
@@ -1726,6 +1728,20 @@ export async function postTelegramWebhook(request, response) {
     const globalIntent = menuSelection?.intent
       || commandIntent
       || parseTelegramGlobalIntent(text);
+    const pendingGreetingName = storedTelegramState.pendingAction === "greet_name";
+    if (
+      pendingGreetingName
+      && shouldInterruptTelegramGreetingName(text, {
+        parsedCommand,
+        intent: messageIntent.intent,
+        reset: isResetRequest,
+        globalIntent,
+      })
+    ) {
+      storedTelegramState.pendingAction = null;
+      storedTelegramState.pendingActionRetries = 0;
+      storedRequirements.telegram_search_state = storedTelegramState;
+    }
     if (globalIntent) {
       if (
         !isPrivateTelegramChat
@@ -2319,7 +2335,9 @@ export async function postTelegramWebhook(request, response) {
         directReply = formatTelegramInvalidLocationReply(invalidLocation, localities);
         resolvedSearch.state = storedRequirements.telegram_search_state || resolvedSearch.state;
       } else if (messageIntent.intent === "greeting" && !parsedCommand) {
-        directReply = formatTelegramPromptReply("greeting");
+        directReply = formatTelegramGreetingReply(storedTelegramState.customerName);
+        resolvedSearch.state.pendingAction = storedTelegramState.customerName ? null : "greet_name";
+        resolvedSearch.state.pendingActionRetries = 0;
       } else if (isPropertySearch || (isDirectNaturalIntent && messageIntent.intent === "property_search")) {
         const filters = resolvedSearch.filters;
         const browseAll = messageIntent.browseAll

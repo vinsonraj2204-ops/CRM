@@ -22,6 +22,7 @@ import {
   getTelegramVerificationLimit,
   recordTelegramVerificationFailure,
 } from "./telegramVerificationLimitService.js";
+import { parseTelegramGreetingName } from "./telegramMessageService.js";
 
 const timeZone = "Asia/Kolkata";
 const customerVerificationSessionMs = 10 * 60 * 1000;
@@ -1090,6 +1091,23 @@ export async function advanceTelegramPendingAction({
     return {
       state,
       reply: "Too many incorrect attempts. Please try again in 10 minutes or send /human for help.",
+    };
+  }
+  if (action === "greet_name") {
+    const name = parseTelegramGreetingName(text);
+    if (!name) {
+      return {
+        state,
+        reply: "May I know your name, please?",
+      };
+    }
+    return {
+      state: stateWithAction(state, null, {
+        customerName: name,
+        customerVerificationVersion: 3,
+      }),
+      reply: `Nice to meet you, ${name}! Are you looking to buy or sell a property?`,
+      customer: { name },
     };
   }
   if (["verify_phone_last4", "verify_booking_reference"].includes(action)) {

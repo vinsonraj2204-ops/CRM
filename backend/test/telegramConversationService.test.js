@@ -42,6 +42,58 @@ const verifiedCustomerState = (verifiedUntil) => ({
   verifiedUntil,
 });
 
+test("greet_name saves a recognized name and advances without booking verification", async () => {
+  for (const [message, expectedName] of [
+    ["Ajith", "Ajith"],
+    ["I'm Ajith", "Ajith"],
+    ["I am Ajith", "Ajith"],
+    ["my name is Ajith", "Ajith"],
+    ["this is Ajith", "Ajith"],
+    ["en peru Ajith", "Ajith"],
+  ]) {
+    const result = await advanceTelegramPendingAction({
+      chatId,
+      conversationId,
+      message,
+      now: fixedNow,
+      state: {
+        filters: { location: "Velachery" },
+        pendingAction: "greet_name",
+      },
+    });
+    assert.equal(result.state.customerName, expectedName, message);
+    assert.equal(result.state.pendingAction, null, message);
+    assert.equal(result.state.customerVerificationVersion, 3, message);
+    assert.deepEqual(result.customer, { name: expectedName }, message);
+    assert.equal(
+      result.reply,
+      "Nice to meet you, Ajith! Are you looking to buy or sell a property?",
+      message,
+    );
+    assert.deepEqual(result.state.filters, { location: "Velachery" }, message);
+  }
+});
+
+test("greet_name rejects property requests instead of saving them as customer names", async () => {
+  for (const message of ["2 BHK in Velachery", "I'm looking for a flat"]) {
+    const state = {
+      filters: {},
+      pendingAction: "greet_name",
+    };
+    const result = await advanceTelegramPendingAction({
+      chatId,
+      conversationId,
+      message,
+      state,
+      now: fixedNow,
+    });
+    assert.equal(result.state, state, message);
+    assert.equal(result.state.customerName, undefined, message);
+    assert.equal(result.state.pendingAction, "greet_name", message);
+    assert.match(result.reply, /may i know your name/i, message);
+  }
+});
+
 test("Telegram consent and Chennai date/time parsing handle English and Tamil replies", () => {
   for (const answer of ["yes", "Yeah", "ya", "ok", "sure", "aama", "seri"]) {
     assert.equal(parseTelegramYesNo(answer), "yes", answer);
