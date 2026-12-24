@@ -242,6 +242,192 @@ test("Telegram webhook acknowledges duplicate updates without processing them ag
   }
 });
 
+test("Telegram webhook collects a name after /start and Hi", async () => {
+  const originalQuery = pool.query;
+  const originalConnect = pool.connect;
+  const originalFetch = globalThis.fetch;
+  const database = {
+    leadId: "telegram-webhook-test-lead",
+    leadExists: false,
+    requirements: {},
+    conversationExists: false,
+    identities: [],
+    messages: new Map(),
+    nextMessageId: 1,
+  };
+  const sentMessages = [];
+  const pendingReplies = [];
+  const finishedUpdates = new Set();
+  const updateFinishWaiters = new Map();
+  const result = (rows = []) => ({ rows, rowCount: rows.length });
+  const execute = async (statement, values = []) => {
+    if (statement.includes("INSERT INTO leads (")) {
+      database.leadExists = true;
+      database.requirements = JSON.parse(values[10] || "{}");
+      return result([{
+        id: database.leadId,
+        customer_name: values[1],
+        phone: null,
+        email: null,
+        requirements: database.requirements,
+      }]);
+    }
+    if (statement.includes("SELECT id FROM leads WHERE")) {
+      return database.leadExists ? result([{ id: database.leadId }]) : result();
+    }
+    if (statement.includes("UPDATE leads SET")) {
+      database.requirements = JSON.parse(values[10] || "{}");
+      return result([{
+        id: database.leadId,
+        customer_name: values[1],
+        phone: null,
+        email: null,
+        requirements: database.requirements,
+      }]);
+    }
+    if (statement.includes("SELECT c.id, c.lead_id, l.customer_name")) {
+      return database.conversationExists
+        ? result([{ id: values[0], lead_id: database.leadId, customer_name: null }])
+        : result();
+    }
+    if (statement.includes("SELECT COUNT(*)::int AS total")) return result([{ total: 1 }]);
+    if (statement.includes("INSERT INTO conversations (")) {
+      database.conversationExists = true;
+      return result([{ mode: "ai", version: 1, waiting_for_employee: false }]);
+    }
+    if (statement.includes("INSERT INTO lead_identities")) {
+      database.identities.push({ channel: values[0], external_id: values[1] });
+      return result();
+    }
+    if (statement.includes("INSERT INTO chat_messages")) {
+      const id = String(database.nextMessageId++);
+      const content = values[4];
+      database.messages.set(values[1], {
+        id,
+        content,
+        delivery_status: values[2] === "assistant" ? "queued" : "sent",
+      });
+      return result([{ id }]);
+    }
+    if (statement.includes("SELECT id, content FROM chat_messages")) {
+      const message = database.messages.get(values[1]);
+      return message ? result([{ id: message.id, content: message.content }]) : result();
+    }
+    if (statement.includes("SELECT delivery_status,")) {
+      const message = [...database.messages.values()].find((item) => item.id === String(values[0]));
+      return message
+        ? result([{ delivery_status: message.delivery_status, channel: "telegram" }])
+        : result();
+    }
+    if (statement.includes("SELECT external_id FROM lead_identities")) {
+      return result(database.identities.map(({ external_id }) => ({ external_id })));
+    }
+    if (statement.includes("SELECT c.channel, c.subject, l.id AS lead_id")) {
+      return result([{
+        channel: "telegram",
+        subject: "Property enquiry",
+        lead_id: database.leadId,
+        email: null,
+        external_id: "123456",
+      }]);
+    }
+    if (statement.includes("UPDATE chat_messages SET delivery_status = 'sent'")) {
+      const message = [...database.messages.values()].find((item) => item.id === values[0]);
+      if (message) message.delivery_status = "sent";
+      return result();
+    }
+    if (statement.includes("FROM lead_identities identity")) {
+      return database.leadExists
+        ? result([{ requirements: database.requirements }])
+        : result();
+    }
+    if (statement.includes("INSERT INTO channel_webhook_updates")) {
+      return result([{ external_update_id: values[1] }]);
+    }
+    if (statement.includes("SELECT status FROM channel_webhook_updates")) {
+      return result([{ status: "processed" }]);
+    }
+    if (statement.includes("FROM telegram_test_sessions")) return result();
+    if (statement.includes("FROM telegram_customer_sessions")) return result();
+    if (statement.includes("FROM telegram_employee_links")) return result();
+    if (statement.includes("UPDATE channel_webhook_updates")) {
+      const updateId = String(values[1]);
+      finishedUpdates.add(updateId);
+      updateFinishWaiters.get(updateId)?.();
+      return result();
+    }
+    return result();
+  };
+  pool.query = execute;
+  pool.connect = async () => ({
+    query: execute,
+    release() {},
+  });
+  globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/sendMessage")) {
+      const body = JSON.parse(options.body);
+      sentMessages.push(body);
+      pendingReplies.shift()?.(body);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sentMessages.length } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true, result: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const waitForUpdateFinished = (updateId) => new Promise((resolve) => {
+    if (finishedUpdates.has(String(updateId))) {
+      resolve();
+      return;
+    }
+    updateFinishWaiters.set(String(updateId), resolve);
+  });
+  const withTimeout = (promise, label) => {
+    let timeout;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 3000);
+      }),
+    ]).finally(() => clearTimeout(timeout));
+  };
+  const postMessage = async (updateId, messageId, text) => {
+    const reply = new Promise((resolve) => pendingReplies.push(resolve));
+    const finished = waitForUpdateFinished(updateId);
+    const response = await request(app)
+      .post("/api/webhooks/telegram")
+      .set("x-telegram-bot-api-secret-token", process.env.TELEGRAM_WEBHOOK_SECRET)
+      .send({
+        update_id: updateId,
+        message: {
+          message_id: messageId,
+          chat: { id: 123456, type: "private" },
+          from: { id: 123456, first_name: "Customer" },
+          text,
+        },
+      });
+    assert.equal(response.status, 200);
+    const sent = await withTimeout(reply, `Telegram reply for ${text}`);
+    await withTimeout(finished, `webhook processing for ${text}`);
+    return sent;
+  };
+
+  try {
+    await postMessage(42010, 26, "/start");
+    await postMessage(42011, 27, "Hi");
+    const reply = await postMessage(42012, 28, "I'm Arjun");
+    assert.equal(reply.text, "Nice to meet you, Arjun! Are you looking to buy or sell a property?");
+    assert.equal(sentMessages.length, 3);
+  } finally {
+    pool.query = originalQuery;
+    pool.connect = originalConnect;
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Telegram /stop persists a per-chat stop and sends one confirmation", async () => {
   const originalQuery = pool.query;
   const originalConnect = pool.connect;

@@ -1729,18 +1729,23 @@ export async function postTelegramWebhook(request, response) {
       || commandIntent
       || parseTelegramGlobalIntent(text);
     const pendingGreetingName = storedTelegramState.pendingAction === "greet_name";
-    if (
-      pendingGreetingName
-      && shouldInterruptTelegramGreetingName(text, {
+    if (pendingGreetingName) {
+      const greetingIntent = classifyTelegramMessage(text, parsedCommand);
+      const greetingReset = Boolean(
+        greetingIntent.reset
+        || isTelegramResetMessage(text)
+        || parsedCommand?.name === "/reset",
+      );
+      if (shouldInterruptTelegramGreetingName(text, {
         parsedCommand,
-        intent: messageIntent.intent,
-        reset: isResetRequest,
+        intent: greetingIntent.intent,
+        reset: greetingReset,
         globalIntent,
-      })
-    ) {
-      storedTelegramState.pendingAction = null;
-      storedTelegramState.pendingActionRetries = 0;
-      storedRequirements.telegram_search_state = storedTelegramState;
+      })) {
+        storedTelegramState.pendingAction = null;
+        storedTelegramState.pendingActionRetries = 0;
+        storedRequirements.telegram_search_state = storedTelegramState;
+      }
     }
     if (globalIntent) {
       if (
