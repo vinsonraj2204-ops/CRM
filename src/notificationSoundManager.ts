@@ -28,7 +28,7 @@ const scheduleTimeout: ScheduleTimeout = (callback, delayMs) => {
 };
 
 export class NotificationSoundManager {
-  private readonly audio: NotificationAudio;
+  private readonly audio: NotificationAudio | null;
   private readonly maxPlaybackMs: number;
   private readonly schedule: ScheduleTimeout;
   private readonly onError: (error: unknown) => void;
@@ -59,7 +59,7 @@ export class NotificationSoundManager {
   };
 
   constructor(
-    audio: NotificationAudio,
+    audio: NotificationAudio | null,
     {
       maxPlaybackMs = 10_000,
       schedule = scheduleTimeout,
@@ -80,9 +80,11 @@ export class NotificationSoundManager {
     this.onError = onError;
     this.fallbackPlayer = fallbackPlayer;
     this.onFallback = onFallback;
-    this.audio.loop = false;
-    this.audio.addEventListener("ended", this.handleEnded);
-    this.audio.addEventListener("error", this.handleAudioError);
+    if (this.audio) {
+      this.audio.loop = false;
+      this.audio.addEventListener("ended", this.handleEnded);
+      this.audio.addEventListener("error", this.handleAudioError);
+    }
   }
 
   setReady(ready: boolean) {
@@ -112,9 +114,11 @@ export class NotificationSoundManager {
       this.cancelPlaybackTimeout = null;
       this.playing = false;
       this.playRequestPending = false;
-      this.audio.pause();
-      this.audio.currentTime = 0;
-      this.audio.loop = false;
+      if (this.audio) {
+        this.audio.pause();
+        this.audio.currentTime = 0;
+        this.audio.loop = false;
+      }
       this.cancelFallbackPlayback?.();
       this.cancelFallbackPlayback = null;
     } else if (visible) {
@@ -177,16 +181,20 @@ export class NotificationSoundManager {
     this.playing = false;
     this.playRequestPending = false;
     this.currentRequest = null;
-    this.audio.pause();
-    this.audio.currentTime = 0;
-    this.audio.loop = false;
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.currentTime = 0;
+      this.audio.loop = false;
+    }
   }
 
   destroy() {
     this.stop();
     this.ready = false;
-    this.audio.removeEventListener("ended", this.handleEnded);
-    this.audio.removeEventListener("error", this.handleAudioError);
+    if (this.audio) {
+      this.audio.removeEventListener("ended", this.handleEnded);
+      this.audio.removeEventListener("error", this.handleAudioError);
+    }
   }
 
   private startNext() {
@@ -202,14 +210,19 @@ export class NotificationSoundManager {
       this.startFallbackPlayback(request);
       return;
     }
+    if (!this.audio) {
+      this.failPlayback(this.generation, new Error("The notification audio source is unavailable."));
+      return;
+    }
+    const audio = this.audio;
     this.generation += 1;
     const generation = this.generation;
     this.playing = true;
     this.playRequestPending = true;
-    this.audio.loop = request.repeat;
-    this.audio.muted = false;
-    this.audio.volume = request.volume;
-    this.audio.currentTime = 0;
+    audio.loop = request.repeat;
+    audio.muted = false;
+    audio.volume = request.volume;
+    audio.currentTime = 0;
     if (!request.repeat) {
       this.cancelPlaybackTimeout = this.schedule(() => {
         this.finishPlayback(generation, true);
@@ -217,7 +230,7 @@ export class NotificationSoundManager {
     }
 
     try {
-      void this.audio.play().then(
+      void audio.play().then(
         () => this.handlePlayResolved(generation),
         (error: unknown) => this.handlePlayRejected(generation, error),
       );
@@ -257,8 +270,8 @@ export class NotificationSoundManager {
   private handlePlayResolved(generation: number) {
     if (generation !== this.generation) {
       if (!this.playing && !this.playRequestPending) {
-        this.audio.pause();
-        this.audio.currentTime = 0;
+        this.audio?.pause();
+        if (this.audio) this.audio.currentTime = 0;
         this.startNext();
       }
       return;
@@ -269,8 +282,8 @@ export class NotificationSoundManager {
   private handlePlayRejected(generation: number, error: unknown) {
     if (generation !== this.generation) {
       if (!this.playing && !this.playRequestPending) {
-        this.audio.pause();
-        this.audio.currentTime = 0;
+        this.audio?.pause();
+        if (this.audio) this.audio.currentTime = 0;
         this.startNext();
       }
       return;
@@ -288,8 +301,8 @@ export class NotificationSoundManager {
     this.cancelFallbackPlayback = null;
     this.playing = false;
     this.currentRequest = null;
-    this.audio.pause();
-    this.audio.currentTime = 0;
+    this.audio?.pause();
+    if (this.audio) this.audio.currentTime = 0;
     if (playNext) this.startNext();
   }
 
@@ -302,8 +315,8 @@ export class NotificationSoundManager {
       this.playing = false;
       this.playRequestPending = false;
       this.currentRequest = null;
-      this.audio.pause();
-      this.audio.currentTime = 0;
+      this.audio?.pause();
+      if (this.audio) this.audio.currentTime = 0;
       this.fallbackEnabled = true;
       this.onFallback(error);
       this.startFallbackPlayback(failedRequest);
@@ -319,8 +332,8 @@ export class NotificationSoundManager {
     this.queue.length = 0;
     this.repeatingRequests.clear();
     this.currentRequest = null;
-    this.audio.pause();
-    this.audio.currentTime = 0;
+    this.audio?.pause();
+    if (this.audio) this.audio.currentTime = 0;
     this.onError(error);
   }
 }

@@ -5,6 +5,7 @@ import { recordActivity } from "./activityService.js";
 import { stableConversationId } from "./conversationIdentity.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
 import {
+  callbackTime,
   queueCallbackAssignmentEmails,
   queueCallbackConfirmationEmail,
 } from "./callbackAssignmentService.js";
@@ -665,12 +666,20 @@ export async function listNotifications({ unread = false, pending = false, limit
               l.requirements->>'location',
               ''
             ) AS callback_location,
-            COALESCE(n.assigned_to, v.assigned_to, c.assigned_to) AS assigned_to,
-            COALESCE(assigned.display_name, conversation_assigned.display_name) AS assigned_to_name,
+            CASE WHEN n.kind = 'callback_request' THEN n.assigned_to
+              ELSE COALESCE(n.assigned_to, v.assigned_to, c.assigned_to)
+            END AS assigned_to,
+            CASE WHEN n.kind = 'callback_request' THEN assigned.display_name
+              ELSE COALESCE(assigned.display_name, conversation_assigned.display_name)
+            END AS assigned_to_name,
             CASE
               WHEN n.response_status = 'Resolved' OR v.status IN ('Completed', 'Cancelled') THEN 'RESOLVED'
               WHEN n.acknowledged_at IS NOT NULL THEN 'ACKNOWLEDGED'
-              WHEN COALESCE(n.assigned_to, v.assigned_to, c.assigned_to) IS NOT NULL THEN 'ASSIGNED'
+              WHEN (
+                CASE WHEN n.kind = 'callback_request' THEN n.assigned_to
+                  ELSE COALESCE(n.assigned_to, v.assigned_to, c.assigned_to)
+                END
+              ) IS NOT NULL THEN 'ASSIGNED'
               WHEN n.viewed_at IS NOT NULL THEN 'VIEWED'
               WHEN n.created_at >= NOW() - INTERVAL '15 seconds' THEN 'NEW'
               ELSE 'PENDING'
@@ -687,7 +696,10 @@ export async function listNotifications({ unread = false, pending = false, limit
      LEFT JOIN leads l ON l.id = COALESCE(n.lead_id, v.lead_id)
      LEFT JOIN properties p ON p.id = v.property_id
      LEFT JOIN properties lead_property ON lead_property.id = l.property_id
-     LEFT JOIN users assigned ON assigned.id = COALESCE(n.assigned_to, v.assigned_to)
+     LEFT JOIN users assigned ON assigned.id = CASE
+       WHEN n.kind = 'callback_request' THEN n.assigned_to
+       ELSE COALESCE(n.assigned_to, v.assigned_to)
+     END
      LEFT JOIN users conversation_assigned ON conversation_assigned.id = c.assigned_to
      ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
      ORDER BY CASE WHEN n.kind = 'callback_request' THEN 0 ELSE 1 END,
@@ -813,8 +825,7 @@ export async function assignNotification(
 
     const currentOwner = current.assigned_to
       || current.visit_assigned_to
-      || callbackToProcess?.assigned_to
-      || conversation.assigned_to;
+      || (callbackToProcess ? callbackToProcess.assigned_to : conversation.assigned_to);
     if (currentOwner && currentOwner !== assignedTo && !reassign) {
       throw new HttpError(409, "This request is already assigned. Confirm reassignment to change its owner.", "NOTIFICATION_ALREADY_ASSIGNED");
     }
@@ -951,15 +962,12 @@ export async function assignNotification(
     }
     if (callbackToProcess) {
       const requirements = callbackToProcess.requirements || current.requirements || {};
-      const callback = requirements.callback_enquiry || requirements.callback_workflow || {};
-      const preferred = callback.preferred_callback || {};
-      const callbackDate = preferred.date || requirements.preferred_callback_date;
-      const callbackTime = preferred.time || requirements.preferred_callback_time;
-      const timezone = preferred.timezone
-        || requirements.preferred_callback_timezone
-        || "Asia/Kolkata";
-      const timeText = callbackDate && callbackTime
-        ? `The requested callback time is ${callbackDate} at ${callbackTime} (${timezone}). This is your preference and has not yet been confirmed.`
+      const callbackDetails = callbackTime(requirements);
+      const callbackDate = callbackDetails?.date;
+      const requestedCallbackTime = callbackDetails?.time;
+      const timezone = callbackDetails?.timezone || "Asia/Kolkata";
+      const timeText = callbackDate && requestedCallbackTime
+        ? `The requested callback time is ${callbackDate} at ${requestedCallbackTime} (${timezone}). This is your preference and has not yet been confirmed.`
         : "Please coordinate a convenient callback time with your assigned colleague.";
       const messageId = `crm:haven-callback:${callbackToProcess.id}:${assignedTo}`;
       await client.query(
@@ -975,8 +983,8 @@ export async function assignNotification(
           `Your callback request has been assigned to ${employeeResult.rows[0].display_name}. Our colleague will follow up with you about your requested callback time. ${timeText}`,
           JSON.stringify({
             callback_request_id: callbackToProcess.callback_request_id,
-            requested_callback: callbackDate && callbackTime
-              ? { date: callbackDate, time: callbackTime, timezone }
+            requested_callback: callbackDate && requestedCallbackTime
+              ? { date: callbackDate, time: requestedCallbackTime, timezone }
               : null,
             assignment_status: "assigned",
           }),

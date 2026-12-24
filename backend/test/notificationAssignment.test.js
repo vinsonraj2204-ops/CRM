@@ -26,6 +26,8 @@ function fakeDatabase(
     notificationLeadId = "lead-1",
     visitLeadId = "lead-1",
     openCallback = null,
+    conversationAssignedTo = ownerId,
+    visitAssignedTo = ownerId,
   } = {},
 ) {
   const statements = [];
@@ -55,7 +57,7 @@ function fakeDatabase(
             conversation_id: conversationId,
             response_status: responseStatus,
             lead_id: notificationLeadId || visitLeadId,
-            visit_assigned_to: ownerId,
+            visit_assigned_to: visitAssignedTo,
           }],
         };
       }
@@ -68,7 +70,7 @@ function fakeDatabase(
             control_mode: controlMode,
             control_version: 3,
             waiting_for_employee: false,
-            assigned_to: ownerId,
+            assigned_to: conversationAssignedTo,
             assigned_to_name: "Current Employee",
           }],
         };
@@ -296,6 +298,55 @@ test("assigning a new-message notification also assigns and emails its open call
     event === "notification:updated"
     && payload.notificationId === callbackNotificationId
   )));
+});
+
+test("an open callback can be assigned independently of the conversation owner", async () => {
+  const callbackNotificationId = "callback-notification-88";
+  const database = fakeDatabase(null, "Pending", "human", "customer_message", {
+    visitAssignedTo: null,
+    conversationAssignedTo: currentEmployeeId,
+    openCallback: {
+      id: callbackNotificationId,
+      lead_id: "lead-1",
+      assigned_to: null,
+      conversation_id: conversationId,
+      callback_request_id: "callback-request-88",
+      callback_confirmed_at: null,
+      response_status: "Pending",
+      requirements: {
+        callback_enquiry: {
+          preferred_callback: {
+            date: "2026-12-27",
+            time: "1:30 PM",
+            timezone: "Asia/Kolkata",
+          },
+        },
+      },
+    },
+  });
+
+  await assignNotification(notificationId, nextEmployeeId, {
+    actor: { id: currentEmployeeId, display_name: "CRM Administrator", role: "admin" },
+    actorId: currentEmployeeId,
+    database,
+  });
+
+  const leadAssignment = database.statements.find(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  ));
+  assert.deepEqual(leadAssignment.values, ["lead-1", nextEmployeeId]);
+  const callbackAssignment = database.statements.find(({ statement, values }) => (
+    statement.startsWith("UPDATE notifications")
+    && statement.includes("SET assigned_to = $2")
+    && values[0] === callbackNotificationId
+  ));
+  assert.ok(callbackAssignment);
+  const callbackMessage = database.statements.find(({ statement, values }) => (
+    statement.startsWith("INSERT INTO chat_messages")
+    && values[1] === `crm:haven-callback:${callbackNotificationId}:${nextEmployeeId}`
+  ));
+  assert.ok(callbackMessage);
+  assert.match(callbackMessage.values[4], /assigned to Maya Chen/);
 });
 
 test("callback notification assignment rolls back if its exact linked lead is missing", async () => {

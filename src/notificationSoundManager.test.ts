@@ -323,3 +323,28 @@ test("repeating fallback alerts stop when their notification is acknowledged", a
   assert.equal(cancelCalls, 1);
   manager.destroy();
 });
+
+test("browser-generated notification sound works without loading a media asset", async () => {
+  const scheduler = fakeScheduler();
+  const played: Array<{ volume: number; repeat: boolean }> = [];
+  let finishPlayback: (() => void) | undefined;
+  const manager = new NotificationSoundManager(null, {
+    schedule: scheduler.schedule,
+    fallbackPlayer: (volume, repeat, onEnded) => {
+      played.push({ volume, repeat });
+      finishPlayback = onEnded;
+      return () => undefined;
+    },
+  });
+  manager.setFallbackEnabled(true);
+  manager.setReady(true);
+
+  manager.playOnce("callback-request-1", 0.6);
+  await flushPromises();
+  manager.playOnce("callback-request-1", 0.6);
+
+  assert.deepEqual(played, [{ volume: 0.6, repeat: false }]);
+  assert.equal(scheduler.timers[0].delayMs, 10_000);
+  finishPlayback?.();
+  manager.destroy();
+});

@@ -1321,6 +1321,13 @@ export function confirmCallbackTime(id: string) {
   }>(`/notifications/${encodeURIComponent(id)}/confirm-callback-time`, { method: "POST" });
 }
 
+export function retryCallbackCustomerEmail(id: string) {
+  return notificationActionRequest<{ id: string; status: "pending" }>(
+    `/notifications/${encodeURIComponent(id)}/retry-customer-email`,
+    { method: "POST" },
+  );
+}
+
 export function markAllNotificationsRead() {
   return apiRequest<{ updated: number }>("/notifications/read-all", { method: "POST" });
 }

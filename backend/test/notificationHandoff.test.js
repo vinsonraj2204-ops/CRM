@@ -705,7 +705,6 @@ test("retries create one CRM callback notification and suppress duplicate custom
     enquiry: {
       summary: "Phone callback requested",
       requirements: {
-        callback_requested: true,
         callback_enquiry: { request_id: "callback-request-1", status: "PENDING_ASSIGNMENT" },
       },
     },
@@ -769,4 +768,20 @@ test("retries create one CRM callback notification and suppress duplicate custom
   );
   assert.equal(statements.some((statement) => statement.includes("callback_assignment_email_deliveries")), false);
   assert.equal(statements.some((statement) => statement.includes("customer_message")), false);
+});
+
+test("a callback marked requested without a stable request reference is rejected", async () => {
+  await assert.rejects(
+    syncConversation("haven-callback-conversation", {
+      channel: "web",
+      identity: { channel: "live_chat", external_id: "haven-callback-conversation" },
+      customer: { name: "Customer" },
+      enquiry: {
+        summary: "Phone callback requested",
+        requirements: { callback_requested: true, callback_enquiry: {} },
+      },
+      messages: [],
+    }, { database: { async connect() { throw new Error("Database should not be reached."); } } }),
+    (error) => error.code === "CALLBACK_REFERENCE_MISSING" && error.status === 422,
+  );
 });

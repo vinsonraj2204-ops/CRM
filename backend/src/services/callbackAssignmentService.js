@@ -1,15 +1,28 @@
 import { config } from "../config.js";
 import { pool } from "../db/pool.js";
+import { HttpError } from "../errors.js";
+import { emitNotificationEvent } from "./notificationSocket.js";
 import { sendEmail } from "./emailDeliveryService.js";
 
-function callbackTime(requirements) {
-  const callback = requirements?.callback_enquiry || requirements?.callback_workflow || {};
-  const preferred = callback.preferred_callback || {};
-  const date = preferred.date || requirements?.preferred_callback_date || "";
-  const time = preferred.time || requirements?.preferred_callback_time || "";
+export function callbackTime(requirements) {
+  const callbacks = [
+    requirements?.callback_enquiry,
+    requirements?.callback_workflow,
+  ].filter((callback) => callback && typeof callback === "object" && !Array.isArray(callback));
+  const preferred = callbacks
+    .map((callback) => callback.preferred_callback || {})
+    .find((value) => value.date || value.time || value.at) || {};
+  const date = preferred.date
+    || callbacks.map((callback) => callback.preferred_callback_date).find(Boolean)
+    || requirements?.preferred_callback_date
+    || "";
+  const time = preferred.time
+    || callbacks.map((callback) => callback.preferred_callback_time).find(Boolean)
+    || requirements?.preferred_callback_time
+    || "";
   const timezone = preferred.timezone
+    || callbacks.map((callback) => callback.timezone).find(Boolean)
     || requirements?.preferred_callback_timezone
-    || callback.timezone
     || "Asia/Kolkata";
   return date && time ? { date, time, timezone } : null;
 }
@@ -160,6 +173,62 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     queued += inserted.rowCount;
   }
   return queued;
+}
+
+export async function retryCallbackCustomerEmail(
+  notificationId,
+  { actor, database = pool } = {},
+) {
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+    if (!actor || !["admin", "employee"].includes(actor.role)) {
+      throw new HttpError(403, "An authorized CRM employee is required.", "FORBIDDEN");
+    }
+    const notification = await client.query(
+      `SELECT assigned_to
+       FROM notifications
+       WHERE id = $1 AND kind = 'callback_request'
+       FOR UPDATE`,
+      [notificationId],
+    );
+    if (!notification.rowCount) {
+      throw new HttpError(404, "Callback request not found.", "CALLBACK_REQUEST_NOT_FOUND");
+    }
+    const assignedTo = notification.rows[0].assigned_to;
+    if (!assignedTo) {
+      throw new HttpError(409, "Assign an employee before retrying the callback email.", "CALLBACK_NOT_ASSIGNED");
+    }
+    if (actor.role !== "admin" && actor.id !== assignedTo) {
+      throw new HttpError(403, "Only the assigned employee or a manager can retry this email.", "CALLBACK_EMAIL_RETRY_FORBIDDEN");
+    }
+    const retry = await client.query(
+      `UPDATE callback_assignment_email_deliveries
+       SET status = 'pending', next_attempt_at = NOW(), lease_expires_at = NULL,
+           last_error = NULL, updated_at = NOW()
+       WHERE notification_id = $1 AND assigned_to = $2
+         AND recipient_type = 'customer' AND status = 'failed'
+       RETURNING id`,
+      [notificationId, assignedTo],
+    );
+    if (!retry.rowCount) {
+      throw new HttpError(
+        409,
+        "There is no failed customer callback email to retry.",
+        "CALLBACK_CUSTOMER_EMAIL_NOT_FAILED",
+      );
+    }
+    await client.query("COMMIT");
+    emitNotificationEvent("notification:updated", {
+      notificationId: String(notificationId),
+    });
+    return { id: String(notificationId), status: "pending" };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function queueCallbackConfirmationEmail(notificationId, { database = pool } = {}) {

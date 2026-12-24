@@ -10,6 +10,7 @@ process.env.HAVEN_EMAIL_FROM ||= "HAVEN Real Estate <haven@example.test>";
 const {
   dispatchPendingCallbackAssignmentEmails,
   queueCallbackAssignmentEmails,
+  retryCallbackCustomerEmail,
 } = await import("../src/services/callbackAssignmentService.js");
 
 test("assignment email requests are idempotent and identify the callback time as requested", async () => {
@@ -171,4 +172,66 @@ test("failed callback email submissions are retried with the stable idempotency 
   assert.deepEqual(keys, [row.idempotency_key, row.idempotency_key]);
   assert.ok(updates.some(({ statement }) => statement.includes("SET status = 'failed'")));
   assert.ok(updates.some(({ statement }) => statement.includes("SET status = 'submitted'")));
+});
+
+test("an authorized employee can retry only a failed customer callback email", async () => {
+  const statements = [];
+  let failedDelivery = true;
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT assigned_to")) {
+        return { rowCount: 1, rows: [{ assigned_to: "employee-1" }] };
+      }
+      if (statement.includes("UPDATE callback_assignment_email_deliveries")) {
+        if (!failedDelivery) return { rowCount: 0, rows: [] };
+        failedDelivery = false;
+        return { rowCount: 1, rows: [{ id: "delivery-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+  const actor = { id: "employee-1", role: "employee" };
+
+  assert.deepEqual(
+    await retryCallbackCustomerEmail("42", { actor, database }),
+    { id: "42", status: "pending" },
+  );
+  await assert.rejects(
+    retryCallbackCustomerEmail("42", { actor, database }),
+    (error) => error.code === "CALLBACK_CUSTOMER_EMAIL_NOT_FAILED",
+  );
+  assert.equal(
+    statements.filter(({ statement }) => statement.includes("UPDATE callback_assignment_email_deliveries")).length,
+    2,
+  );
+  assert.ok(statements.every(({ statement }) => (
+    !statement.includes("INSERT INTO leads")
+    && !statement.includes("INSERT INTO callback_assignment_email_deliveries")
+  )));
+});
+
+test("a non-assigned employee cannot retry a callback customer email", async () => {
+  const client = {
+    async query(statement) {
+      if (statement.includes("SELECT assigned_to")) {
+        return { rowCount: 1, rows: [{ assigned_to: "employee-1" }] };
+      }
+      if (["BEGIN", "COMMIT", "ROLLBACK"].includes(statement)) {
+        return { rowCount: 1, rows: [] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+    release() {},
+  };
+
+  await assert.rejects(
+    retryCallbackCustomerEmail("42", {
+      actor: { id: "employee-2", role: "employee" },
+      database: { async connect() { return client; } },
+    }),
+    (error) => error.code === "CALLBACK_EMAIL_RETRY_FORBIDDEN",
+  );
 });

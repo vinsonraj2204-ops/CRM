@@ -2,7 +2,7 @@ import { FormEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, use
 import { io } from "socket.io-client";
 import "./auth.css";
 import { CompanyLogo } from "./CompanyLogo";
-import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmCallbackTime, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
+import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmCallbackTime, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryCallbackCustomerEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
 import { ReadableData } from "./ReadableData";
 import {
   getConversationScrollAction,
@@ -10,9 +10,7 @@ import {
   mergeConversationMessages,
   reconcileOptimisticMessage,
 } from "./conversationMessages";
-import { NotificationSoundManager, startNotificationAudioFromGesture } from "./notificationSoundManager";
-
-import notificationSoundSource from "./assets/notification.mp3?url";
+import { NotificationSoundManager } from "./notificationSoundManager";
 
 type Page =
   | "Dashboard"
@@ -4682,6 +4680,7 @@ function NotificationDetailsDialog({
   onTakeOver,
   onAssign,
   onConfirmCallbackTime,
+  onRetryCustomerEmail,
 }: {
   item: CrmNotification;
   error: string;
@@ -4693,6 +4692,7 @@ function NotificationDetailsDialog({
   onTakeOver: (item: CrmNotification) => Promise<void>;
   onAssign: (item: CrmNotification) => Promise<void>;
   onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
+  onRetryCustomerEmail: (item: CrmNotification) => Promise<void>;
 }) {
   const [actionError, setActionError] = useState("");
   useEffect(() => {
@@ -4772,6 +4772,9 @@ function NotificationDetailsDialog({
         {item.kind === "callback_request" && item.callback_confirmed_at && (
           <div><span>CONFIRMATION EMAIL</span><b>{item.customer_confirmation_email_status || "Not queued"}</b></div>
         )}
+        {item.kind === "callback_request" && item.customer_email_status === "failed" && (
+          <div><span>ASSIGNMENT EMAIL</span><b>Customer email failed; retry available</b></div>
+        )}
         {item.response_deadline_at && <div><span>WAITING TIME</span><b><NotificationCountdown notification={item}/></b></div>}
         <div className="booking-detail-notes"><span>LAST MESSAGE</span><p style={{ overflowWrap: "anywhere" }}>{item.additional_question || item.body}</p></div>
         <div className="booking-detail-notes"><span>RECOMMENDED NEXT ACTION</span><p>{recommendedAction}</p></div>
@@ -4787,6 +4790,11 @@ function NotificationDetailsDialog({
           && item.requested_callback_time
           && !item.callback_confirmed_at
           && <Button onClick={() => void runAction(() => onConfirmCallbackTime(item))}>Confirm requested time</Button>}
+        {item.kind === "callback_request"
+          && item.assigned_to
+          && (isAdmin || item.assigned_to === currentUserId)
+          && item.customer_email_status === "failed"
+          && <Button onClick={() => void runAction(() => onRetryCustomerEmail(item))}>Retry customer email</Button>}
         {isAssistance && item.conversation_id && <Button onClick={() => void runAction(() => onTakeOver(item))}>Take over</Button>}
         {!item.acknowledged_at && <Button secondary onClick={() => void runAction(() => onAcknowledge(item.id))}>Mark handled</Button>}
         <Button secondary onClick={onClose}>Close</Button>
@@ -5513,10 +5521,8 @@ function App() {
   const [conversationTarget,setConversationTarget]=useState<string|null>(null);
   const [conversationTargetChannel,setConversationTargetChannel]=useState<ConversationChannel|null>(null);
   const [siteVisitTarget,setSiteVisitTarget]=useState<string|null>(null);
-  const notificationAudioRef=useRef<HTMLAudioElement|null>(null);
   const fallbackAudioContextRef=useRef<AudioContext|null>(null);
   const notificationSoundManagerRef=useRef<NotificationSoundManager|null>(null);
-  const notificationAudioFailedRef=useRef(false);
   const soundReadyRef=useRef(false);
   const soundInitializationRef=useRef<Promise<void>|null>(null);
   const notificationSeenIdsRef=useRef(new Set<string>());
@@ -5540,11 +5546,6 @@ function App() {
   };
   const stopNotificationSound = (notificationId?: string) => {
     notificationSoundManagerRef.current?.stop(notificationId);
-    const audio = notificationAudioRef.current;
-    if (audio && !notificationSoundManagerRef.current && !notificationId) {
-      audio.pause();
-      audio.currentTime = 0;
-    }
   };
   const initializeFallbackAudioContext = () => {
     const AudioContextConstructor = window.AudioContext;
@@ -5611,13 +5612,8 @@ function App() {
   };
 
   useEffect(() => {
-    const audio = new Audio(notificationSoundSource);
-    const soundManager = new NotificationSoundManager(audio, {
+    const soundManager = new NotificationSoundManager(null, {
       fallbackPlayer: playWebAudioFallback,
-      onFallback: (error) => {
-        console.warn("CRM notification audio failed; using the browser audio fallback.", error);
-        setSoundError("");
-      },
       onError: (error) => {
         console.error("Could not play CRM notification sound.", error);
         soundReadyRef.current = false;
@@ -5625,37 +5621,14 @@ function App() {
         setSoundError("Audio playback was blocked. Interact with the page to enable notification sound.");
       },
     });
-    const markFailed = () => {
-      const mediaError = audio.error;
-      const detail = mediaError
-        ? ` (browser media error ${mediaError.code}${mediaError.message ? `: ${mediaError.message}` : ""})`
-        : "";
-      const error = new Error(`The notification sound file failed to load${detail}.`);
-      console.error("CRM notification audio failed to load.", {
-        mediaErrorCode: mediaError?.code ?? null,
-        mediaErrorMessage: mediaError?.message ?? null,
-      });
-      notificationAudioFailedRef.current = true;
-      soundManager.setFallbackEnabled(true);
-      console.warn("CRM notification audio file is unavailable; the Web Audio fallback is ready to use.", error);
-      if (!soundReadyRef.current) {
-        setSoundError("The audio file is unavailable. Use Enable sound to activate the browser-generated fallback.");
-      }
-    };
-    audio.preload = "auto";
-    audio.addEventListener("error", markFailed);
-    notificationAudioRef.current = audio;
+    soundManager.setFallbackEnabled(true);
     notificationSoundManagerRef.current = soundManager;
     const updateVisibility = () => soundManager.setVisible(document.visibilityState === "visible");
     updateVisibility();
     document.addEventListener("visibilitychange", updateVisibility);
-    audio.load();
     return () => {
       soundManager.destroy();
       document.removeEventListener("visibilitychange", updateVisibility);
-      audio.removeEventListener("error", markFailed);
-      audio.src = "";
-      notificationAudioRef.current = null;
       notificationSoundManagerRef.current = null;
       const context = fallbackAudioContextRef.current;
       fallbackAudioContextRef.current = null;
@@ -5846,38 +5819,9 @@ function App() {
         let initialization = soundInitializationRef.current;
         if (!initialization) {
           initialization = (async () => {
-            const audio = notificationAudioRef.current;
-            if (!audio) throw new Error("The notification audio element is unavailable.");
-            const fallbackPriming = initializeFallbackAudioContext();
-            let audioPrimeError: unknown = null;
-            let audioPriming = Promise.resolve(false);
-            if (!notificationAudioFailedRef.current) {
-              try {
-                audioPriming = startNotificationAudioFromGesture(audio).then(
-                  () => true,
-                  (error: unknown) => {
-                    audioPrimeError = error;
-                    return false;
-                  },
-                );
-              } catch (error) {
-                audioPrimeError = error;
-              }
-            }
-            const [audioPrimed, fallbackReady] = await Promise.all([audioPriming, fallbackPriming]);
-            if (!audioPrimed && !fallbackReady) {
-              throw audioPrimeError instanceof Error
-                ? audioPrimeError
-                : new Error("Neither audio playback nor the browser audio fallback could be initialized.");
-            }
-            audio.pause();
-            audio.currentTime = 0;
-            audio.muted = false;
-            audio.volume = soundVolumeRef.current / 100;
-            if (!audioPrimed) {
-              notificationAudioFailedRef.current = true;
-              notificationSoundManagerRef.current?.setFallbackEnabled(true);
-              console.warn("CRM notification audio could not be primed; using the browser audio fallback.", audioPrimeError);
+            const fallbackReady = await initializeFallbackAudioContext();
+            if (!fallbackReady) {
+              throw new Error("The browser audio fallback could not be initialized.");
             }
             soundReadyRef.current = true;
             notificationSoundManagerRef.current?.setReady(true);
@@ -6061,6 +6005,14 @@ function App() {
     }:current);
     onCreated();
   };
+  const retryCallbackCustomerEmailRequest=async(item:CrmNotification)=>{
+    await retryCallbackCustomerEmail(item.id);
+    setNotificationDetails((current)=>current?.id===item.id?{
+      ...current,
+      customer_email_status:"pending",
+    }:current);
+    onCreated();
+  };
   const openAssignment=async(item:CrmNotification)=>{
     stopNotificationSound(item.id);
     setNotificationDetails(null);
@@ -6122,6 +6074,7 @@ function App() {
       onTakeOver={takeOverNotificationRequest}
       onAssign={openAssignment}
       onConfirmCallbackTime={confirmCallbackTimeRequest}
+      onRetryCustomerEmail={retryCallbackCustomerEmailRequest}
     />}
     {assignmentTarget&&<NotificationAssignmentDialog
       notification={assignmentTarget}

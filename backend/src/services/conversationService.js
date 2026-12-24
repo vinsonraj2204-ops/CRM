@@ -1,4 +1,5 @@
 import { pool } from "../db/pool.js";
+import { HttpError } from "../errors.js";
 import { recordActivity } from "./activityService.js";
 import { upsertLead } from "./leadService.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
@@ -10,12 +11,36 @@ function isHumanAssistanceRequest(message) {
 }
 
 export async function syncConversation(conversationId, payload, { database = pool } = {}) {
+  const channel = payload.channel === "web" ? "live_chat" : payload.channel;
+  const requirements = payload.enquiry.requirements || {};
+  const callbackCandidates = [
+    requirements.callback_enquiry,
+    requirements.callback_workflow,
+  ].filter((candidate) => candidate && typeof candidate === "object" && !Array.isArray(candidate));
+  const callback = callbackCandidates.find((candidate) => (
+    [candidate.request_id, candidate.idempotency_key].some(
+      (value) => typeof value === "string" && value.trim(),
+    )
+  )) || callbackCandidates[0] || {};
+  const callbackReference = callback.request_id || callback.idempotency_key;
+  const callbackRequestId = channel === "live_chat"
+    && typeof callbackReference === "string"
+    ? callbackReference.trim()
+    : "";
+  const isCallbackRequest = Boolean(callbackRequestId);
+  if (channel === "live_chat" && requirements.callback_requested === true && !callbackRequestId) {
+    throw new HttpError(
+      422,
+      "The HAVEN callback request is missing its stable request reference.",
+      "CALLBACK_REFERENCE_MISSING",
+    );
+  }
+
   const client = await database.connect();
   try {
     await client.query("BEGIN");
     const createdNotifications = [];
-    const channel = payload.channel === "web" ? "live_chat" : payload.channel;
-    const siteVisit = payload.enquiry.requirements?.site_visit;
+    const siteVisit = requirements.site_visit;
     const sitePropertyId = siteVisit?.property_source === "CRM"
       ? (siteVisit.original_source_property_id || siteVisit.property_id)
       : null;
@@ -103,13 +128,6 @@ export async function syncConversation(conversationId, payload, { database = poo
       if (notification.rows[0]?.id) createdNotifications.push(notification.rows[0].id);
     }
 
-    const callback = payload.enquiry.requirements?.callback_enquiry
-      || payload.enquiry.requirements?.callback_workflow;
-    const callbackRequestId = channel === "live_chat"
-      && payload.enquiry.requirements?.callback_requested === true
-      && typeof callback?.request_id === "string"
-      ? callback.request_id.trim()
-      : "";
     let callbackNotificationId = null;
     if (callbackRequestId) {
       const notification = await client.query(
@@ -117,14 +135,14 @@ export async function syncConversation(conversationId, payload, { database = poo
            kind, channel, title, body, lead_id, conversation_id,
            additional_question, response_deadline_at, response_status, callback_request_id
          ) VALUES (
-           'callback_request', $1, 'HAVEN phone callback request', $2, $3, $4,
+           'callback_request', $1, 'NEW CALLBACK REQUEST', $2, $3, $4,
            $2, NOW() + INTERVAL '2 minutes', 'Pending', $5
          )
          ON CONFLICT (callback_request_id) WHERE callback_request_id IS NOT NULL DO NOTHING
          RETURNING id::text`,
         [
           channel,
-          "Customer requested a phone callback.",
+          "Phone callback requested via HAVEN. Pending employee assignment.",
           lead.id,
           conversationId,
           callbackRequestId,
@@ -146,7 +164,7 @@ export async function syncConversation(conversationId, payload, { database = poo
              WHERE id = $1`,
             [
               callbackNotificationId,
-              "Customer requested a phone callback.",
+              "Phone callback requested via HAVEN. Pending employee assignment.",
               lead.id,
               conversationId,
             ],
@@ -191,7 +209,7 @@ export async function syncConversation(conversationId, payload, { database = poo
       if (
         inserted.rowCount
         && message.role === "customer"
-        && !(channel === "live_chat" && payload.enquiry.requirements?.callback_requested === true)
+        && !(channel === "live_chat" && isCallbackRequest)
         && !(channel === "live_chat" && conversation.rows[0].mode === "ai")
         && !isHumanAssistanceRequest(message.content)
       ) {

@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
 import { asyncHandler } from "../middleware/asyncHandler.js";
+import { retryCallbackCustomerEmail } from "../services/callbackAssignmentService.js";
 import {
   addConversationReply,
   addConversationAttachment,
@@ -654,6 +655,14 @@ export async function postNotificationAssignment(request, response) {
 
 export async function postCallbackTimeConfirmation(request, response) {
   const result = await confirmCallbackTime(request.params.id, { actor: request.auth.user });
+  response.json({ success: true, data: result });
+}
+
+export async function postRetryCallbackCustomerEmail(request, response) {
+  const result = await retryCallbackCustomerEmail(
+    request.params.id,
+    { actor: request.auth.user },
+  );
   response.json({ success: true, data: result });
 }
 
