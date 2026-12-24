@@ -4484,9 +4484,15 @@ function SiteVisitNotificationCard({
       : item.channel || "Conversation";
   const customerName = item.customer_name || "Customer";
   const otherOwner = Boolean(item.assigned_to && item.assigned_to !== currentUserId);
-  const propertyLocation = [item.property_location, item.property_city]
-    .filter((part, index, parts) => part && parts.indexOf(part) === index)
-    .join(", ") || "Location not available";
+  const propertyLocation = (isCallbackRequest ? item.callback_location : null)
+    || [item.property_location, item.property_city]
+      .filter((part, index, parts) => part && parts.indexOf(part) === index)
+      .join(", ") || "Location not available";
+  const requestedCallbackDateTime = item.requested_callback_at
+    ? `${notificationDateInKolkata(item.requested_callback_at)} at ${notificationVisitTimeInKolkata(item.requested_callback_at)}`
+    : item.requested_callback_date && item.requested_callback_time
+      ? `${item.requested_callback_date} at ${item.requested_callback_time}`
+      : null;
   const takeOver = async () => {
     setBusy(true);
     setError("");
@@ -4528,8 +4534,11 @@ function SiteVisitNotificationCard({
         : <i className="notification-online-dot"/>}
     </div>
     <div className="site-visit-property">
-      <b>{item.property_name || "Property details unavailable"}</b>
+      <b>{isCallbackRequest ? "Phone callback request" : item.property_name || "Property details unavailable"}</b>
       <span><Icon name="building"/>{propertyLocation}</span>
+      {isCallbackRequest && requestedCallbackDateTime && (
+        <span><Icon name="clock"/>Requested callback: {requestedCallbackDateTime} IST</span>
+      )}
       {item.starts_at && <>
         <span><Icon name="calendar"/>Booking date: {notificationDateInKolkata(item.starts_at)}</span>
         <span><Icon name="clock"/>Preferred visit time: {notificationVisitTimeInKolkata(item.starts_at)} IST</span>
@@ -4716,6 +4725,11 @@ function NotificationDetailsDialog({
     : item.kind === "site_visit"
       ? "Review the booking details and contact the customer to confirm the visit."
       : "Open the conversation to review the latest customer message and follow up.";
+  const callbackTimeLabel = item.requested_callback_at
+    ? `${notificationDateInKolkata(item.requested_callback_at)} · ${notificationVisitTimeInKolkata(item.requested_callback_at)} IST`
+    : item.requested_callback_date && item.requested_callback_time
+      ? `${item.requested_callback_date} · ${item.requested_callback_time} (${item.requested_callback_timezone || "Asia/Kolkata"})`
+      : null;
 
   return <div
     className="modal-backdrop"
@@ -4743,15 +4757,15 @@ function NotificationDetailsDialog({
       />}
       <div className="booking-detail-grid" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
         <div><span>PROPERTY</span><b>{item.property_name || "No property selected"}</b></div>
-        <div><span>LOCATION</span><b>{[item.property_location, item.property_city].filter(Boolean).join(", ") || "Not provided"}</b></div>
+        <div><span>LOCATION</span><b>{(item.kind === "callback_request" ? item.callback_location : null) || [item.property_location, item.property_city].filter(Boolean).join(", ") || "Not provided"}</b></div>
         <div><span>PHONE</span><b>{item.phone || "Not provided"}</b></div>
         <div><span>EMAIL</span><b>{item.email || "Not provided"}</b></div>
         {item.starts_at && <div><span>VISIT</span><b>{notificationDateInKolkata(item.starts_at)} · {notificationVisitTimeInKolkata(item.starts_at)} IST</b></div>}
         <div><span>ASSIGNED EMPLOYEE</span><b>{item.assigned_to_name || "Not assigned"}</b></div>
         <div><span>NOTIFICATION STATUS</span><b>{item.notification_state}</b></div>
-        {item.kind === "callback_request" && item.requested_callback_date && item.requested_callback_time && (
+        {item.kind === "callback_request" && callbackTimeLabel && (
           <div><span>CALLBACK TIME</span><b>
-            {item.requested_callback_date} · {item.requested_callback_time} ({item.requested_callback_timezone || "Asia/Kolkata"})
+            {callbackTimeLabel}
             {item.callback_confirmed_at ? " · Confirmed" : " · Requested, not confirmed"}
           </b></div>
         )}

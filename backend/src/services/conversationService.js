@@ -2,7 +2,6 @@ import { pool } from "../db/pool.js";
 import { recordActivity } from "./activityService.js";
 import { upsertLead } from "./leadService.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
-import { queueCallbackAssignmentEmails } from "./callbackAssignmentService.js";
 
 function isHumanAssistanceRequest(message) {
   const text = typeof message === "string" ? message.trim() : "";
@@ -108,16 +107,11 @@ export async function syncConversation(conversationId, payload, { database = poo
       || payload.enquiry.requirements?.callback_workflow;
     const callbackRequestId = channel === "live_chat"
       && payload.enquiry.requirements?.callback_requested === true
-      && ["SUBMITTING", "RETRY_REQUIRED"].includes(callback?.status)
       && typeof callback?.request_id === "string"
       ? callback.request_id.trim()
       : "";
     let callbackNotificationId = null;
     if (callbackRequestId) {
-      const callbackTime = callback.preferred_callback || {};
-      const requestedTime = callbackTime.date && callbackTime.time
-        ? ` Requested time: ${callbackTime.date} at ${callbackTime.time} (${callbackTime.timezone || "Asia/Kolkata"}).`
-        : " Requested callback time has not been provided yet.";
       const notification = await client.query(
         `INSERT INTO notifications (
            kind, channel, title, body, lead_id, conversation_id,
@@ -130,7 +124,7 @@ export async function syncConversation(conversationId, payload, { database = poo
          RETURNING id::text`,
         [
           channel,
-          `Customer requested a phone callback.${requestedTime}`,
+          "Customer requested a phone callback.",
           lead.id,
           conversationId,
           callbackRequestId,
@@ -152,7 +146,7 @@ export async function syncConversation(conversationId, payload, { database = poo
              WHERE id = $1`,
             [
               callbackNotificationId,
-              `Customer requested a phone callback.${requestedTime}`,
+              "Customer requested a phone callback.",
               lead.id,
               conversationId,
             ],
@@ -210,14 +204,23 @@ export async function syncConversation(conversationId, payload, { database = poo
         if (notification.rows[0]?.id) createdNotifications.push(notification.rows[0].id);
       }
     }
-    if (callbackNotificationId) {
-      await queueCallbackAssignmentEmails(callbackNotificationId, { database: client });
-    }
     await client.query("UPDATE conversations SET updated_at = NOW() WHERE id = $1", [conversationId]);
     await client.query("COMMIT");
-    if (createdNotifications.length) {
+    const callbackWasCreated = callbackNotificationId
+      && createdNotifications.includes(callbackNotificationId);
+    if (callbackWasCreated) {
       emitNotificationEvent("notification:created", {
-        notificationIds: createdNotifications,
+        notificationIds: [callbackNotificationId],
+        channel,
+        kind: "callback_request",
+      });
+    }
+    const otherCreatedNotifications = createdNotifications.filter((id) => (
+      id !== callbackNotificationId
+    ));
+    if (otherCreatedNotifications.length) {
+      emitNotificationEvent("notification:created", {
+        notificationIds: otherCreatedNotifications,
         channel,
         kind: "customer_message",
       });

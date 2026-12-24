@@ -111,7 +111,6 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
       "Our property team will follow up with you about your requested callback time.",
       `Your requested callback time is ${whenText}. This is your preference and has not yet been confirmed by the colleague.`,
       ...(assignment.employee_email ? [`Contact: ${assignment.employee_email}`] : []),
-      `Conversation: ${conversationUrl.toString()}`,
     ].join("\n"),
     html: `<p>Hello ${escapeHtml(assignment.customer_name || "there")},</p>`
       + "<p>We have received your callback request.</p>"
@@ -189,8 +188,6 @@ export async function queueCallbackConfirmationEmail(notificationId, { database 
   if (!when) return 0;
 
   const whenText = `${when.date} at ${when.time} (${when.timezone})`;
-  const conversationUrl = new URL(config.crmWebUrl);
-  conversationUrl.searchParams.set("conversation_id", confirmation.conversation_id);
   const payload = {
     from: config.havenEmailFrom,
     to: confirmation.customer_email,
@@ -200,12 +197,10 @@ export async function queueCallbackConfirmationEmail(notificationId, { database 
       "",
       `${confirmation.employee_name} has confirmed your callback for ${whenText}.`,
       `Contact: ${confirmation.employee_email}`,
-      `Conversation: ${conversationUrl.toString()}`,
     ].join("\n"),
     html: `<p>Hello ${escapeHtml(confirmation.customer_name || "there")},</p>`
       + `<p><strong>${escapeHtml(confirmation.employee_name)}</strong> has confirmed your callback for ${escapeHtml(whenText)}.</p>`
-      + `<p>Contact: ${escapeHtml(confirmation.employee_email)}</p>`
-      + `<p><a href="${escapeHtml(conversationUrl.toString())}">Open your conversation</a></p>`,
+      + `<p>Contact: ${escapeHtml(confirmation.employee_email)}</p>`,
   };
   const inserted = await database.query(
     `INSERT INTO callback_assignment_email_deliveries (

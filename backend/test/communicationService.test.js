@@ -10,12 +10,39 @@ const {
   getEmailMessageForRetry,
   listCommunicationConversations,
   listEmailHistory,
+  listNotifications,
 } = await import("../src/services/communicationService.js");
 const { pool } = await import("../src/db/pool.js");
 
 const conversationId = "telegram-conversation";
 const assignedEmployeeId = "809f345d-7dc7-4e16-84d2-8e27dbecf2a0";
 const previousEmployeeId = "ef6539ad-22c4-4fd0-b662-e8bb1f83e64f";
+
+test("callback requests are returned first with contact, location, and requested time fields", async () => {
+  const queries = [];
+  const originalQuery = pool.query;
+  pool.query = async (statement) => {
+    queries.push(statement);
+    if (statement.includes("AS unread_count")) {
+      return { rows: [{ unread_count: 0 }] };
+    }
+    if (statement.includes("AS pending_count")) {
+      return { rows: [{ pending_count: 0 }] };
+    }
+    return { rows: [] };
+  };
+  try {
+    await listNotifications();
+  } finally {
+    pool.query = originalQuery;
+  }
+
+  const listingQuery = queries.find((statement) => statement.includes("FROM notifications n"));
+  assert.match(listingQuery, /ORDER BY CASE WHEN n\.kind = 'callback_request' THEN 0 ELSE 1 END/);
+  assert.match(listingQuery, /AS callback_location/);
+  assert.match(listingQuery, /AS requested_callback_at/);
+  assert.match(listingQuery, /l\.customer_name, l\.phone, l\.email/);
+});
 
 function fakeDatabase({ assignedTo, actor }) {
   const statements = [];

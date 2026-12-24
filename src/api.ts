@@ -618,6 +618,8 @@ export type CrmNotification = {
   requested_callback_date?: string | null;
   requested_callback_time?: string | null;
   requested_callback_timezone?: string | null;
+  requested_callback_at?: string | null;
+  callback_location?: string | null;
   reservation_id: string | null;
   created_at: string;
   read_at: string | null;

@@ -70,6 +70,10 @@ test("assignment email requests are idempotent and identify the callback time as
     && JSON.parse(payload).text.includes("Location: Porur")
     && JSON.parse(payload).text.includes("conversation_id=conversation-1")
   )));
+  const customerPayload = inserts.find(([, , type]) => type === "customer")[4];
+  assert.match(JSON.parse(customerPayload).text, /Sam Employee has been assigned/);
+  assert.doesNotMatch(JSON.parse(customerPayload).text, /crm\.example\.test|conversation_id=/);
+  assert.doesNotMatch(JSON.parse(customerPayload).html, /crm\.example\.test|conversation_id=/);
   assert.equal(inserts[0][5], inserts[2][5]);
 });
 

@@ -653,6 +653,18 @@ export async function listNotifications({ unread = false, pending = false, limit
               l.requirements->>'preferred_callback_timezone',
               'Asia/Kolkata'
             ) AS requested_callback_timezone,
+            COALESCE(
+              l.requirements #>> '{callback_enquiry,preferred_callback,at}',
+              l.requirements #>> '{callback_workflow,preferred_callback,at}',
+              l.requirements->>'preferred_callback_at'
+            ) AS requested_callback_at,
+            COALESCE(
+              l.requirements #>> '{callback_enquiry,location}',
+              l.requirements #>> '{callback_workflow,location}',
+              l.requirements #>> '{callback_enquiry,requirements,location}',
+              l.requirements->>'location',
+              ''
+            ) AS callback_location,
             COALESCE(n.assigned_to, v.assigned_to, c.assigned_to) AS assigned_to,
             COALESCE(assigned.display_name, conversation_assigned.display_name) AS assigned_to_name,
             CASE
@@ -678,7 +690,8 @@ export async function listNotifications({ unread = false, pending = false, limit
      LEFT JOIN users assigned ON assigned.id = COALESCE(n.assigned_to, v.assigned_to)
      LEFT JOIN users conversation_assigned ON conversation_assigned.id = c.assigned_to
      ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
-     ORDER BY n.created_at DESC, n.id DESC
+     ORDER BY CASE WHEN n.kind = 'callback_request' THEN 0 ELSE 1 END,
+              n.created_at DESC, n.id DESC
      LIMIT $1`,
     [Math.min(100, Math.max(1, Number(limit) || 50))],
   );

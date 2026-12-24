@@ -632,7 +632,7 @@ test("live-chat bot replies do not create individual customer-message notificati
 test("retries create one CRM callback notification and suppress duplicate customer-message alerts", async () => {
   const statements = [];
   const insertedMessages = new Set();
-  let callbackNotificationCreated = false;
+  const callbackNotifications = new Map();
   let syncCount = 0;
   const client = {
     async query(statement, values = []) {
@@ -664,12 +664,14 @@ test("retries create one CRM callback notification and suppress duplicate custom
         return { rowCount: 1, rows: [{ mode: "ai", version: 1, waiting_for_employee: false }] };
       }
       if (statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")) {
-        if (callbackNotificationCreated) return { rowCount: 0, rows: [] };
-        callbackNotificationCreated = true;
-        return { rowCount: 1, rows: [{ id: "callback-notification-1" }] };
+        const requestId = values[4];
+        if (callbackNotifications.has(requestId)) return { rowCount: 0, rows: [] };
+        const notificationId = `callback-notification-${callbackNotifications.size + 1}`;
+        callbackNotifications.set(requestId, notificationId);
+        return { rowCount: 1, rows: [{ id: notificationId }] };
       }
       if (statement.includes("SELECT id::text FROM notifications WHERE callback_request_id")) {
-        return { rowCount: 1, rows: [{ id: "callback-notification-1" }] };
+        return { rowCount: 1, rows: [{ id: callbackNotifications.get(values[0]) }] };
       }
       if (statement.startsWith("INSERT INTO notifications")) {
         return { rowCount: 1, rows: [{ id: "new-conversation-notification" }] };
@@ -704,7 +706,7 @@ test("retries create one CRM callback notification and suppress duplicate custom
       summary: "Phone callback requested",
       requirements: {
         callback_requested: true,
-        callback_enquiry: { request_id: "callback-request-1", status: "SUBMITTING" },
+        callback_enquiry: { request_id: "callback-request-1", status: "PENDING_ASSIGNMENT" },
       },
     },
     messages: [{
@@ -732,15 +734,39 @@ test("retries create one CRM callback notification and suppress duplicate custom
         },
       },
     }, { database });
+    await syncConversation("haven-callback-conversation", {
+      ...payload,
+      enquiry: {
+        ...payload.enquiry,
+        requirements: {
+          ...payload.enquiry.requirements,
+          callback_enquiry: {
+            ...payload.enquiry.requirements.callback_enquiry,
+            request_id: "callback-request-2",
+          },
+        },
+      },
+      messages: [{
+        ...payload.messages[0],
+        id: "callback-message-2",
+      }],
+    }, { database });
   } finally {
     setNotificationSocketServer(null);
   }
 
   assert.equal(statements.filter((statement) => (
     statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")
-  )).length, 2);
-  assert.equal(callbackNotificationCreated, true);
-  assert.equal(events.length, 1);
-  assert.equal(events[0].payload.notificationIds.includes("callback-notification-1"), true);
+  )).length, 4);
+  assert.equal(callbackNotifications.size, 2);
+  const callbackEvents = events.filter(({ payload: eventPayload }) => (
+    eventPayload.kind === "callback_request"
+  ));
+  assert.equal(callbackEvents.length, 2);
+  assert.deepEqual(
+    callbackEvents.map(({ payload: eventPayload }) => eventPayload.notificationIds[0]),
+    ["callback-notification-1", "callback-notification-2"],
+  );
+  assert.equal(statements.some((statement) => statement.includes("callback_assignment_email_deliveries")), false);
   assert.equal(statements.some((statement) => statement.includes("customer_message")), false);
 });

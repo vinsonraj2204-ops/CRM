@@ -107,7 +107,10 @@ test("assigned employee confirmation updates the same chat and queues one confir
   ));
   assert.ok(emailInsert);
   assert.match(emailInsert.statement, /'customer_confirmation'/);
-  assert.match(JSON.parse(emailInsert.values[3]).text, /Sam has confirmed your callback/);
+  const customerEmail = JSON.parse(emailInsert.values[3]);
+  assert.match(customerEmail.text, /Sam has confirmed your callback/);
+  assert.doesNotMatch(customerEmail.text, /crm\.example\.test|conversation_id=/);
+  assert.doesNotMatch(customerEmail.html, /crm\.example\.test|conversation_id=/);
 
   await confirmCallbackTime("notification-1", { actor, database });
   assert.equal(database.messages.size, 1);
