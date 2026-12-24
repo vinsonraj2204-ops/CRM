@@ -3618,7 +3618,9 @@ function Communication({ user, initialConversationId, initialConversationChannel
     });
   }, [messages, channel]);
 
-  const selected = conversations.find((item) => item.id === selectedId) ?? detail;
+  const selected = (channel === "telegram" && detail?.id === selectedId ? detail : undefined)
+    ?? conversations.find((item) => item.id === selectedId)
+    ?? detail;
   const canReply = Boolean(
     selected
     && selected.control_mode === "human"
@@ -3645,7 +3647,27 @@ function Communication({ user, initialConversationId, initialConversationChannel
       || user.role === "admin"
     ),
   );
-  const controlActionLabel = selected && takeoverAction
+  const telegramControlAction = channel === "telegram" && selected
+    ? selected.control_mode === "human" && !selected.waiting_for_employee
+      ? canReturnToAi ? "return" : "unavailable"
+      : "takeover"
+    : null;
+  const controlActionIsTakeover = channel === "telegram"
+    ? telegramControlAction === "takeover"
+    : takeoverAction;
+  const controlActionLabel = channel === "telegram"
+    ? telegramControlAction === "takeover"
+      ? selected?.assigned_to && selected.assigned_to !== user.id && user.role !== "admin"
+        ? selected.control_mode === "human"
+          ? `Handled by ${selected.assigned_to_name || "another employee"}`
+          : `Assigned to ${selected.assigned_to_name || "another employee"}`
+        : "Take Over Conversation"
+      : telegramControlAction === "return"
+        ? "Return to AI"
+        : selected?.assigned_to_name
+          ? `Handled by ${selected.assigned_to_name}`
+          : "Handled by another employee"
+    : selected && takeoverAction
     ? selected.assigned_to && selected.assigned_to !== user.id && user.role !== "admin"
       ? selected.control_mode === "human"
         ? `Handled by ${selected.assigned_to_name || "another employee"}`
@@ -4047,7 +4069,9 @@ function Communication({ user, initialConversationId, initialConversationChannel
           </small>}
           {!canReply && takeoverAction && canTakeOver && <div className="communication-reply-takeover">
             <Button secondary disabled={busy !== ""} onClick={takeOver}>
-              {busy === "control" ? "Taking over..." : "Take over & reply"}
+              {busy === "control"
+                ? channel === "telegram" ? "Updating…" : "Taking over..."
+                : "Take over & reply"}
             </Button>
           </div>}
         </> : <div className="communication-empty-detail">
@@ -4077,10 +4101,14 @@ function Communication({ user, initialConversationId, initialConversationChannel
           {actionError && <p className="communication-inline-error" role="alert">{actionError}</p>}
           <Button
             secondary
-            disabled={busy !== "" || (takeoverAction ? !canTakeOver : !canReturnToAi)}
-            onClick={takeoverAction ? takeOver : returnToAi}
+            disabled={busy !== "" || (channel === "telegram"
+              ? telegramControlAction === "unavailable" || (controlActionIsTakeover ? !canTakeOver : !canReturnToAi)
+              : takeoverAction ? !canTakeOver : !canReturnToAi)}
+            onClick={controlActionIsTakeover ? takeOver : returnToAi}
           >
-            {busy === "control" ? "Updating..." : controlActionLabel}
+            {busy === "control"
+              ? channel === "telegram" ? "Updating…" : "Updating..."
+              : controlActionLabel}
           </Button>
         </> : <div className="communication-state">Conversation details will appear here.</div>}
       </aside>
