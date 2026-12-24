@@ -72,6 +72,18 @@ if (crmWebUrl) {
     throw new Error("CRM_WEB_URL must be an HTTPS URL without embedded credentials.");
   }
 }
+const havenLogoUrl = process.env.HAVEN_LOGO_URL?.trim() || "";
+if (havenLogoUrl) {
+  let parsedHavenLogoUrl;
+  try {
+    parsedHavenLogoUrl = new URL(havenLogoUrl);
+  } catch {
+    throw new Error("HAVEN_LOGO_URL must be a valid HTTPS URL.");
+  }
+  if (parsedHavenLogoUrl.protocol !== "https:" || parsedHavenLogoUrl.username || parsedHavenLogoUrl.password) {
+    throw new Error("HAVEN_LOGO_URL must be a valid HTTPS URL without embedded credentials.");
+  }
+}
 const gmailInbox = {
   clientId: process.env.GMAIL_CLIENT_ID?.trim() || "",
   clientSecret: process.env.GMAIL_CLIENT_SECRET?.trim() || "",
@@ -125,6 +137,7 @@ export const config = Object.freeze({
     secret: mailWebhookSecret,
   } : null,
   crmWebUrl,
+  havenLogoUrl,
   havenEmailFrom: process.env.HAVEN_EMAIL_FROM?.trim()
     || (smtpFrom ? `HAVEN Real Estate <${smtpFrom.match(/<([^>]+)>/)?.[1] || smtpFrom}>` : ""),
   gmailInbox: Object.freeze(gmailInbox),

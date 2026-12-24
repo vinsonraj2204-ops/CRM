@@ -168,10 +168,7 @@ test("Telegram employee command aliases and link codes route to the employee han
   ]) {
     assert.ok(parseTelegramCommand(command), `${command} should be recognized`);
   }
-  const help = getTelegramCommandReply("/help");
-  for (const command of ["/stop", "/myconversation", "/mytask", "/takeover", "/returnai", "/followups", "/visits"]) {
-    assert.ok(help.includes(command), `The help guide should include ${command}`);
-  }
+  assert.equal(getTelegramCommandReply("/help"), null);
 });
 
 test("Telegram webhook rejects updates with an invalid secret", async () => {
@@ -293,7 +290,7 @@ test("Telegram /stop persists a per-chat stop and sends one confirmation", async
     assert.equal(sentMessages[0].url.endsWith("/sendMessage"), true);
     assert.equal(
       sentMessages[0].body.text,
-      "Your ShinecoreX Property Assistant session has been stopped. Send /start whenever you want to use the assistant again.",
+      "Your HAVEN Real Estate assistant session has been stopped. Send /start whenever you want to use it again.",
     );
   } finally {
     pool.query = originalQuery;

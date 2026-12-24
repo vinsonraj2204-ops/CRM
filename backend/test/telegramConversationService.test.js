@@ -13,7 +13,6 @@ const {
   handleTelegramGlobalIntent,
   handleTelegramBookingCommand,
   isTelegramCustomerVerificationActive,
-  isNumberedTelegramMenuChoice,
   listTelegramSiteVisits,
   parseTelegramGlobalIntent,
   parseTelegramYesNo,
@@ -64,25 +63,21 @@ test("Telegram consent and Chennai date/time parsing handle English and Tamil re
   assert.equal(normalizeTelegramMobileE164("12345"), null);
 });
 
-test("Telegram menu routes booking details into the verified lookup", async () => {
-  const menu = await handleTelegramGlobalIntent({
+test("Telegram menu is removed while natural booking lookup remains identity-verified", async () => {
+  assert.equal(parseTelegramGlobalIntent("/menu"), null);
+  assert.equal(parseTelegramGlobalIntent("show menu"), null);
+  assert.equal(await handleTelegramGlobalIntent({
     intent: "menu",
     chatId,
     state: { filters: {} },
-  });
-  assert.equal(menu.state.pendingAction, "telegram_main_menu");
-  assert.match(menu.reply, /1\. My Booking Details/);
-  assert.match(menu.reply, /10\. Human Assistant/);
-
-  const selected = await advanceTelegramPendingAction({
+  }), null);
+  const bookingLookup = await handleTelegramGlobalIntent({
+    intent: "my_bookings",
     chatId,
-    conversationId,
-    message: "1",
-    state: menu.state,
-    now: fixedNow,
+    state: { filters: {} },
   });
-  assert.equal(selected.state.pendingAction, "booking_lookup_name");
-  assert.match(selected.reply, /Please enter your registered full name/);
+  assert.equal(bookingLookup.state.pendingAction, "booking_lookup_name");
+  assert.match(bookingLookup.reply, /registered full name/);
 });
 
 test("natural-language menu intents route to the existing Telegram workflows", async () => {
@@ -102,14 +97,10 @@ test("natural-language menu intents route to the existing Telegram workflows", a
   for (const [message, expected] of expectedIntents) {
     assert.equal(parseTelegramGlobalIntent(message), expected, message);
   }
-  assert.equal(parseTelegramGlobalIntent("/menu"), "menu");
-  assert.equal(parseTelegramGlobalIntent("/menu@ShinecoreBot"), "menu");
+  assert.equal(parseTelegramGlobalIntent("/menu"), null);
+  assert.equal(parseTelegramGlobalIntent("/menu@ShinecoreBot"), null);
   assert.equal(parseTelegramGlobalIntent("Hi"), null);
   assert.equal(parseTelegramGlobalIntent("How are you?"), null);
-  assert.equal(isNumberedTelegramMenuChoice("1"), true);
-  assert.equal(isNumberedTelegramMenuChoice("11. Customer Feedback"), true);
-  assert.equal(isNumberedTelegramMenuChoice("Hi"), false);
-  assert.equal(isNumberedTelegramMenuChoice("3 BHK in Porur"), false);
 
   const bookings = await handleTelegramGlobalIntent({
     intent: "my_bookings",
@@ -128,79 +119,11 @@ test("natural-language menu intents route to the existing Telegram workflows", a
   assert.match(search.reply, /CRM inventory/);
 });
 
-test("showing the menu does not clear an active verification lock", async () => {
-  const lockedUntil = "2026-12-19T12:10:00.000Z";
-  const menu = await handleTelegramGlobalIntent({
-    intent: "menu",
-    chatId,
-    state: {
-      verificationLockedUntil: lockedUntil,
-      bookingLookup: { lockedUntil },
-    },
-  });
-  assert.equal(menu.state.pendingAction, "telegram_main_menu");
-  assert.equal(menu.state.verificationLockedUntil, lockedUntil);
-  assert.equal(menu.state.bookingLookup, null);
-});
-
-test("customer menu options route to existing search, visit, FAQ, and human flows", async () => {
-  const menu = await handleTelegramGlobalIntent({
-    intent: "menu",
-    chatId,
-    state: { filters: {} },
-  });
-  for (const option of [
-    "5. Search Properties",
-    "6. AI Property Recommendations",
-    "7. Reschedule Site Visit",
-    "8. Cancel Site Visit",
-    "9. AI FAQ Assistant",
-    "10. Human Assistant",
-    "11. Customer Feedback",
-  ]) {
-    assert.ok(menu.reply.includes(option), `The menu should include ${option}`);
-  }
-
-  const search = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "5", state: menu.state, now: fixedNow,
-  });
-  assert.equal(search.state.pendingAction, null);
-  assert.match(search.reply, /search the CRM inventory/);
-
-  const recommendations = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "6", state: menu.state, now: fixedNow,
-  });
-  assert.match(recommendations.reply, /recommendations/);
-
-  const reschedule = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "7", state: menu.state, now: fixedNow,
-  });
-  assert.equal(reschedule.state.pendingAction, "ask_name");
-
-  const cancelVisit = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "8", state: menu.state, now: fixedNow,
-  });
-  assert.equal(cancelVisit.state.pendingAction, "ask_name");
-
-  const faq = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "9", state: menu.state, now: fixedNow,
-  });
-  assert.match(faq.reply, /Ask me a question/);
-
-  const feedbackPrompt = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "11", state: menu.state, now: fixedNow,
-  });
-  assert.equal(feedbackPrompt.state.pendingAction, "customer_feedback");
-});
-
 test("customer feedback is recorded as a CRM activity without exposing contact data", async () => {
-  const menu = await handleTelegramGlobalIntent({
-    intent: "menu",
+  const feedbackPrompt = await handleTelegramGlobalIntent({
+    intent: "customer_feedback",
     chatId,
     state: { filters: {} },
-  });
-  const feedbackPrompt = await advanceTelegramPendingAction({
-    chatId, conversationId, message: "Customer Feedback", state: menu.state, now: fixedNow,
   });
   let activityValues;
   const result = await advanceTelegramPendingAction({

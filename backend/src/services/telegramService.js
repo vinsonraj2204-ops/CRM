@@ -5,40 +5,7 @@ import { pool } from "../db/pool.js";
 
 const API_BASE = "https://api.telegram.org";
 export const telegramBotCommands = [
-  { command: "start", description: "Start the ShinecoreX property assistant" },
-  { command: "menu", description: "Show the 11 assistant options" },
-  { command: "stop", description: "Stop this customer's assistant session" },
-  { command: "help", description: "Show customer and employee commands" },
-  { command: "properties", description: "Browse available CRM properties" },
-  { command: "property", description: "Show details by property ID or code" },
-  { command: "search", description: "Search properties by location, budget, or BHK" },
-  { command: "location", description: "Set or update your preferred location" },
-  { command: "budget", description: "Apply a maximum property budget" },
-  { command: "book", description: "Request a property booking or site visit" },
-  { command: "bookings", description: "View your permitted bookings" },
-  { command: "booking", description: "Alias for verified booking details" },
-  { command: "mybookings", description: "View all bookings linked to your CRM customer" },
-  { command: "visit", description: "View your next upcoming site visit" },
-  { command: "myvisits", description: "View upcoming and previous visits" },
-  { command: "visits", description: "Compatibility alias for your visit history" },
-  { command: "reschedule", description: "Change an upcoming visit time" },
-  { command: "cancel", description: "Cancel an eligible visit after confirmation" },
-  { command: "human", description: "Ask the property team to take over" },
-  { command: "agent", description: "Connect with a human property employee" },
-  { command: "status", description: "Show your conversation status" },
-  { command: "link", description: "Link an authorized CRM account" },
-  { command: "leads", description: "View permitted lead status" },
-  { command: "followup", description: "Request a follow-up from sales" },
-  { command: "followups", description: "View authorized employee follow-ups" },
-  { command: "myprofile", description: "View your linked CRM customer profile" },
-  { command: "unlink", description: "Disconnect your linked CRM account" },
-  { command: "employee", description: "Show authorized employee commands" },
-  { command: "myconversation", description: "Alias for assigned conversations" },
-  { command: "myconversations", description: "View your assigned conversations" },
-  { command: "takeover", description: "Take over a conversation" },
-  { command: "returnai", description: "Return a conversation to AI" },
-  { command: "mytask", description: "Alias for assigned follow-up tasks" },
-  { command: "mytasks", description: "View assigned CRM tasks" },
+  { command: "start", description: "Start HAVEN" },
 ];
 
 async function setTelegramCommands(token) {
@@ -464,6 +431,7 @@ export async function ensureTelegramWebhook(callbackUrl) {
       changed = true;
     }
 
+    await setTelegramCommands(credentials.token);
     const lastError = typeof webhook.last_error_message === "string"
       ? webhook.last_error_message.replace(/[\r\n]/g, " ").slice(0, 160)
       : null;

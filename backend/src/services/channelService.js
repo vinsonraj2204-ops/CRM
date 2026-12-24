@@ -2,6 +2,7 @@ import { config } from "../config.js";
 import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
 import { sendEmail } from "./emailDeliveryService.js";
+import { havenCustomerEmailHtml, havenLogoEmailBlock } from "./emailTemplate.js";
 import { getTelegramBotToken, telegramApiRequest } from "./telegramService.js";
 import { stableConversationId } from "./conversationIdentity.js";
 
@@ -92,6 +93,7 @@ export async function sendChannelMessage(
         to: recipient,
         subject: !prefixReply || subject.toLowerCase().startsWith("re:") ? subject : `Re: ${subject}`,
         text: content,
+        html: havenCustomerEmailHtml(content),
         idempotencyKey: `crm-message-${messageId}`,
       }, { smtp, createTransport });
     } catch {
@@ -236,8 +238,8 @@ export async function submitSiteVisitConfirmationEmail(
     + `<td align="right" style="padding:12px 14px;border-bottom:1px solid #e8edf2;color:#172b4d;font-weight:600">${escapeHtml(value)}</td></tr>`
   )).join("");
   const subject = isConfirmed
-    ? `ShinecoreX - Site visit confirmed: ${propertyName}`
-    : `ShinecoreX - Site visit request received: ${propertyName}`;
+    ? `HAVEN Real Estate - Site visit confirmed: ${propertyName}`
+    : `HAVEN Real Estate - Site visit request received: ${propertyName}`;
   const text = [
     `Hello ${customerName},`,
     "",
@@ -258,9 +260,8 @@ export async function submitSiteVisitConfirmationEmail(
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6f8;padding:28px 12px">
       <tr><td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background:#fff;border-radius:12px;overflow:hidden">
-          <tr><td style="padding:28px 32px;background:#123d3a;color:#fff">
-            <div style="font-size:12px;letter-spacing:2px;font-weight:700">SHINECOREX</div>
-            <div style="margin-top:5px;font-size:12px;color:#c5ded9">HAVEN AI AGENT</div>
+          <tr><td style="padding:24px 32px;background:#fff;border-bottom:1px solid #e8edf2">
+            ${havenLogoEmailBlock()}
           </td></tr>
           <tr><td style="padding:30px 32px 12px">
             <h1 style="margin:0 0 12px;font-size:23px;line-height:1.3">${escapeHtml(emailHeading)}</h1>
@@ -277,7 +278,7 @@ export async function submitSiteVisitConfirmationEmail(
             <p style="margin:18px 0 0">Thank you for choosing HAVEN. Keep your reference <strong>${escapeHtml(reference)}</strong> for follow-up.</p>
           </td></tr>
         </table>
-        <p style="margin:16px 0 0;color:#7a8795;font-size:11px">This is an automated booking message from ShinecoreX | HAVEN AI Agent.</p>
+        <p style="margin:16px 0 0;color:#7a8795;font-size:11px">This is an automated booking message from HAVEN Real Estate.</p>
       </td></tr>
     </table>
   </body>

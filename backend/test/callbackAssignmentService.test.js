@@ -6,6 +6,7 @@ process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-cha
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-at-least-thirty-two";
 process.env.CRM_WEB_URL ||= "https://crm.example.test";
 process.env.HAVEN_EMAIL_FROM ||= "HAVEN Real Estate <haven@example.test>";
+process.env.HAVEN_LOGO_URL ||= "https://haven.example.test/assets/haven-logo.png";
 
 const {
   dispatchPendingCallbackAssignmentEmails,
@@ -91,6 +92,7 @@ test("assignment email requests are idempotent and identify the callback time as
   )));
   const customerPayload = inserts.find(([, , type]) => type === "customer")[4];
   assert.match(JSON.parse(customerPayload).text, /Sam Employee has been assigned/);
+  assert.match(JSON.parse(customerPayload).html, /src="https:\/\/haven\.example\.test\/assets\/haven-logo\.png"/);
   assert.doesNotMatch(JSON.parse(customerPayload).text, /crm\.example\.test|conversation_id=/);
   assert.doesNotMatch(JSON.parse(customerPayload).html, /crm\.example\.test|conversation_id=/);
   assert.equal(inserts[0][5], inserts[2][5]);

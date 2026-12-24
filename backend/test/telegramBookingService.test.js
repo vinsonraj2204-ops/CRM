@@ -57,15 +57,13 @@ test("Telegram start command parsing extracts only a valid deep-link payload", (
   assert.deepEqual(parseTelegramStartCommand("hello"), { isStart: false, token: null });
 });
 
-test("Telegram help has a direct reply while stateful commands remain routed to the Agent", () => {
-  assert.match(getTelegramCommandReply("/help"), /\/property/);
-  assert.match(getTelegramCommandReply("/help@shinecorex_bot"), /\/booking/);
-  assert.match(getTelegramCommandReply("/help"), /\/mybookings/);
-  assert.match(getTelegramCommandReply("/help"), /\/reschedule/);
-  assert.match(getTelegramCommandReply("/help"), /\/human/);
+test("Telegram exposes no slash-command help other than the /start greeting", () => {
+  assert.equal(getTelegramCommandReply("/help"), null);
+  assert.equal(getTelegramCommandReply("/help@shinecorex_bot"), null);
   assert.equal(getTelegramCommandReply("/property@shinecorex_bot"), null);
   assert.equal(getTelegramCommandReply("/booking"), null);
   assert.equal(getTelegramCommandReply("/cancel"), null);
+  assert.equal(getTelegramCommandReply("/takeover conversation-id"), null);
   assert.equal(getTelegramCommandReply("show properties"), null);
 });
 

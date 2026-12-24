@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
 process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-characters";
+process.env.HAVEN_LOGO_URL ||= "https://haven.example.test/assets/haven-logo.png";
 
 const { pool } = await import("../src/db/pool.js");
 const { stableConversationId } = await import("../src/services/conversationIdentity.js");
@@ -298,7 +299,7 @@ test("email delivery uses mocked SMTP and records the recipient and exact subjec
     return { rowCount: 1, rows: [] };
   };
   try {
-    await sendChannelMessage("conversation-1", "42", "Email body", {
+    await sendChannelMessage("conversation-1", "42", "Email <body> & reply", {
       recipientEmail: "customer@example.com",
       emailSubject: "Viewing details",
       prefixReply: false,
@@ -323,12 +324,13 @@ test("email delivery uses mocked SMTP and records the recipient and exact subjec
       },
     });
 
-    assert.deepEqual(mail, [{
-      from: "CRM <crm@example.com>",
-      to: "customer@example.com",
-      subject: "Viewing details",
-      text: "Email body",
-    }]);
+    assert.equal(mail.length, 1);
+    assert.equal(mail[0].from, "CRM <crm@example.com>");
+    assert.equal(mail[0].to, "customer@example.com");
+    assert.equal(mail[0].subject, "Viewing details");
+    assert.equal(mail[0].text, "Email <body> & reply");
+    assert.match(mail[0].html, /src="https:\/\/haven\.example\.test\/assets\/haven-logo\.png"/);
+    assert.match(mail[0].html, /Email &lt;body&gt; &amp; reply/);
     assert.ok(statements.some((statement) => statement.includes("delivery_status = 'sent'")));
     assert.equal(transportOptions.connectionTimeout, 5000);
     assert.equal(transportOptions.greetingTimeout, 5000);

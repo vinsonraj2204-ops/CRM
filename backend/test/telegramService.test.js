@@ -156,18 +156,9 @@ test("Telegram webhook registration sets the configured endpoint and verifies Te
     assert.equal(requests[0].body.url, "https://crm.unit.test/api/webhooks/telegram");
     assert.deepEqual(requests[0].body.allowed_updates, ["message", "callback_query"]);
     assert.notEqual(requests[0].body.secret_token, undefined);
-    const commands = requests[1].body.commands.map(({ command }) => command);
-    assert.ok(commands.includes("properties"));
-    assert.ok(commands.includes("property"));
-    assert.ok(commands.includes("search"));
-    assert.ok(commands.includes("visits"));
-    assert.ok(commands.includes("myvisits"));
-    assert.ok(commands.includes("booking"));
-    assert.ok(commands.includes("reschedule"));
-    assert.ok(commands.includes("leads"));
-    assert.ok(commands.includes("followups"));
-    assert.ok(commands.includes("myconversation"));
-    assert.ok(commands.includes("mytask"));
+    assert.deepEqual(requests[1].body.commands, [
+      { command: "start", description: "Start HAVEN" },
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     pool.query = originalQuery;
@@ -201,7 +192,15 @@ test("Telegram webhook recovery changes the URL without dropping pending updates
       pending_update_count: 5,
       last_error: null,
     });
-    assert.deepEqual(requests.map(({ method }) => method), ["getWebhookInfo", "setWebhook", "getWebhookInfo"]);
+    assert.deepEqual(requests.map(({ method }) => method), [
+      "getWebhookInfo",
+      "setWebhook",
+      "getWebhookInfo",
+      "setMyCommands",
+    ]);
+    assert.deepEqual(requests[3].body.commands, [
+      { command: "start", description: "Start HAVEN" },
+    ]);
     assert.equal(requests[1].body.drop_pending_updates, false);
   } finally {
     globalThis.fetch = originalFetch;
@@ -219,17 +218,19 @@ test("Telegram webhook recovery verifies an unchanged URL without re-registering
     requests.push(method);
     return new Response(JSON.stringify({
       ok: true,
-      result: {
-        url: "https://crm.unit.test/api/webhooks/telegram",
-        pending_update_count: 3,
-      },
+      result: method === "setMyCommands"
+        ? true
+        : {
+            url: "https://crm.unit.test/api/webhooks/telegram",
+            pending_update_count: 3,
+          },
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   try {
     const result = await ensureTelegramWebhook("https://crm.unit.test/api/webhooks/telegram");
     assert.equal(result.changed, false);
     assert.equal(result.pending_update_count, 3);
-    assert.deepEqual(requests, ["getWebhookInfo"]);
+    assert.deepEqual(requests, ["getWebhookInfo", "setMyCommands"]);
   } finally {
     globalThis.fetch = originalFetch;
     pool.query = originalQuery;

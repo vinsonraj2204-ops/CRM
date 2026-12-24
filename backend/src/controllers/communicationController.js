@@ -102,7 +102,6 @@ import {
   handleTelegramGlobalIntent,
   handleTelegramBookingCommand,
   isTelegramCustomerVerificationActive,
-  isNumberedTelegramMenuChoice,
   parseTelegramGlobalIntent,
   parseTelegramYesNo,
   startTelegramBookingForProperty,
@@ -968,21 +967,8 @@ async function processInbound({
   };
 }
 
-const telegramWelcomeMessage = [
-  "Hi! Welcome to the ShinecoreX property assistant.",
-  "Choose an option:",
-  "1. My Booking Details",
-  "2. New Property Booking",
-  "3. Update Existing Booking",
-  "4. Site Visit Information",
-  "5. Search Properties",
-  "6. AI Property Recommendations",
-  "7. Reschedule Site Visit",
-  "8. Cancel Site Visit",
-  "9. AI FAQ Assistant",
-  "10. Human Assistant",
-  "11. Customer Feedback",
-].join("\n");
+const telegramWelcomeMessage =
+  "Hi! Welcome to HAVEN Real Estate. How can I help you today? May I know your name, please?";
 
 export function parseTelegramStartCommand(value) {
   if (typeof value !== "string") return { isStart: false, token: null };
@@ -993,7 +979,7 @@ export function parseTelegramStartCommand(value) {
 }
 
 export function getTelegramCommandReply(value) {
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || value.trim()) return null;
   const match = /^\/help(?:@[A-Za-z0-9_]{5,32})?(?:\s|$)/i.exec(value.trim());
   if (!match) return null;
   return [
@@ -1197,7 +1183,7 @@ export async function postTelegramWebhook(request, response) {
   const contactEntry = incoming.contact && typeof incoming.contact.phone_number === "string"
     ? incoming.contact
     : null;
-  const text = callbackQuery
+  let text = callbackQuery
     ? "Selected an option"
     : typeof incoming.text === "string" ? incoming.text : incoming.caption || (contactEntry ? "Shared phone contact" : "");
   const callbackData = typeof callbackQuery?.data === "string" ? callbackQuery.data : null;
@@ -1210,6 +1196,9 @@ export async function postTelegramWebhook(request, response) {
   const telegramUserId = from.id === undefined || from.id === null ? "" : String(from.id);
   const chatId = String(incoming.chat.id);
   const startCommand = parseTelegramStartCommand(text);
+  if (!startCommand.isStart && text.startsWith("/")) {
+    text = text.replace(/^\/([A-Za-z0-9_]+)(?:@[A-Za-z0-9_]{5,32})?/, "$1").trim();
+  }
   if (startCommand.isStart && isTelegramTestStartToken(startCommand.token)) {
     const enrollment = await enrollTelegramTestSession(startCommand.token, {
       chatId,
@@ -1276,8 +1265,9 @@ export async function postTelegramWebhook(request, response) {
   void (async () => {
   const isPrivateCustomerChat = incoming.chat.type === "private"
     && chatId === telegramUserId;
-  const inboundCommand = parseTelegramCommand(text);
-  const isStartOrStopCommand = ["/start", "/stop"].includes(inboundCommand?.name);
+  const inboundCommand = startCommand.isStart ? parseTelegramCommand(text) : null;
+  const isStopRequest = /^(?:stop|stop this assistant|stop the assistant|pause this assistant)[.!? ]*$/i.test(text);
+  const isStartOrStopRequest = startCommand.isStart || isStopRequest;
   let aiTypingAllowed = true;
   let replySentForUpdate = false;
   const markReplySent = () => {
@@ -1286,17 +1276,17 @@ export async function postTelegramWebhook(request, response) {
   try {
     if (isPrivateCustomerChat) {
       const sessionStatus = await getTelegramCustomerSessionStatus(chatId);
-      if (isStartOrStopCommand || sessionStatus === "stopped") {
+      if (isStartOrStopRequest || sessionStatus === "stopped") {
         const linkedEmployee = await getLinkedTelegramEmployee(chatId, telegramUserId);
         if (!linkedEmployee) {
-          if (inboundCommand?.name === "/stop") {
+          if (isStopRequest) {
             await setTelegramCustomerSessionStatus(chatId, "stopped");
             await telegramApiRequest(
               await getTelegramBotToken(),
               "sendMessage",
               {
                 chat_id: chatId,
-                text: "Your ShinecoreX Property Assistant session has been stopped. Send /start whenever you want to use the assistant again.",
+                text: "Your HAVEN Real Estate assistant session has been stopped. Send /start whenever you want to use it again.",
                 reply_markup: { remove_keyboard: true },
               },
             );
@@ -1462,13 +1452,17 @@ export async function postTelegramWebhook(request, response) {
     respondWebhookIfPending(response, 200, { success: true, data: result });
   }
   try {
-    const parsedCommand = parseTelegramCommand(text);
+    const parsedCommand = startCommand.isStart ? parseTelegramCommand(text) : null;
     const storedRequirements = await getTelegramSearchState(chatId) || {};
     storedRequirementsForFailure = storedRequirements;
     telegramRequirements = storedRequirements;
     const storedTelegramState = migrateLegacyTelegramState(
       storedRequirements.telegram_search_state || {},
     );
+    if (storedTelegramState.pendingAction === "telegram_main_menu") {
+      storedTelegramState.pendingAction = null;
+      storedTelegramState.pendingActionRetries = 0;
+    }
     if (
       text
       && (
@@ -1624,17 +1618,6 @@ export async function postTelegramWebhook(request, response) {
       }
     }
 
-    if (
-      !callbackQuery
-      && !parsedCommand
-      && storedTelegramState.pendingAction === "telegram_main_menu"
-      && !isNumberedTelegramMenuChoice(text)
-    ) {
-      storedTelegramState.pendingAction = null;
-      storedTelegramState.pendingActionRetries = 0;
-      storedTelegramState.updated_at = new Date().toISOString();
-    }
-
     if (!callbackQuery && !parsedCommand && storedTelegramState.pendingAction) {
       const isBookingLookupAction = storedTelegramState.pendingAction.startsWith("booking_lookup_");
       if (!isPrivateTelegramChat && (
@@ -1647,7 +1630,6 @@ export async function postTelegramWebhook(request, response) {
           "verify_phone_contact",
           "verify_phone_last4",
           "verify_booking_reference",
-          "telegram_main_menu",
           "customer_email_entry",
           "confirm_customer_email_update",
           "customer_feedback",
@@ -2232,7 +2214,7 @@ export async function postTelegramWebhook(request, response) {
         resolvedSearch.state.pendingAction = null;
         telegramStartReply = "For privacy, please open the Telegram bot in a private chat to check a booking.";
       } else if (startCommand.isStart) {
-        resolvedSearch.state.pendingAction = "telegram_main_menu";
+        resolvedSearch.state.pendingAction = null;
         resolvedSearch.state.pendingActionRetries = 0;
         resolvedSearch.state.customerName = null;
         resolvedSearch.state.customerPhone = null;
@@ -2320,7 +2302,7 @@ export async function postTelegramWebhook(request, response) {
       telegramStartReply,
       telegramCommandReply: telegramStartReply ? undefined : directReply || commandReply || undefined,
       telegramReplyFactory,
-      allowCommandInHumanMode: Boolean(parsedCommand),
+      allowCommandInHumanMode: false,
       onReplySent: markReplySent,
       budget: telegramReplyFactory
         ? storedRequirements.telegram_search_state?.filters?.budget ?? null

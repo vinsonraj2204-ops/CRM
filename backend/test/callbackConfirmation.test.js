@@ -6,6 +6,7 @@ process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-cha
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-at-least-thirty-two";
 process.env.CRM_WEB_URL ||= "https://crm.example.test";
 process.env.HAVEN_EMAIL_FROM ||= "HAVEN Real Estate <haven@example.test>";
+process.env.HAVEN_LOGO_URL ||= "https://haven.example.test/assets/haven-logo.png";
 
 const { confirmCallbackTime } = await import("../src/services/communicationService.js");
 
@@ -109,6 +110,7 @@ test("assigned employee confirmation updates the same chat and queues one confir
   assert.match(emailInsert.statement, /'customer_confirmation'/);
   const customerEmail = JSON.parse(emailInsert.values[3]);
   assert.match(customerEmail.text, /Your call on 26 December 2026, 11:00 AM IST is confirmed with Sam\./);
+  assert.match(customerEmail.html, /src="https:\/\/haven\.example\.test\/assets\/haven-logo\.png"/);
   assert.doesNotMatch(customerEmail.text, /crm\.example\.test|conversation_id=/);
   assert.doesNotMatch(customerEmail.html, /crm\.example\.test|conversation_id=/);
 

@@ -3,6 +3,7 @@ import { pool } from "../db/pool.js";
 import { HttpError } from "../errors.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
 import { sendEmail } from "./emailDeliveryService.js";
+import { havenLogoEmailBlock } from "./emailTemplate.js";
 
 export function callbackTime(requirements) {
   const callbacks = [
@@ -134,6 +135,7 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
   }
 
   const whenText = formatCallbackTimeLabel(when);
+  const logo = havenLogoEmailBlock();
   const preferences = preferenceSummary(assignment.requirements);
   const conversationUrl = new URL(config.crmWebUrl);
   conversationUrl.searchParams.set("conversation_id", assignment.conversation_id);
@@ -155,7 +157,7 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     to: assignment.employee_email,
     subject: `HAVEN callback request assigned: ${assignment.customer_name || "Customer"}`,
     text: `A HAVEN phone callback request has been assigned to you.\n\n${details}`,
-    html: `<p>A HAVEN phone callback request has been assigned to you.</p>`
+    html: `${logo}<p>A HAVEN phone callback request has been assigned to you.</p>`
       + `<pre>${escapeHtml(details)}</pre>`
       + `<p><a href="${escapeHtml(conversationUrl.toString())}">Open the CRM conversation</a></p>`,
   };
@@ -172,7 +174,7 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
       `Your requested callback time is ${whenText}. This is your preference and has not yet been confirmed by the colleague.`,
       ...(assignment.employee_email ? [`Contact: ${assignment.employee_email}`] : []),
     ].join("\n"),
-    html: `<p>Hello ${escapeHtml(assignment.customer_name || "there")},</p>`
+    html: `${logo}<p>Hello ${escapeHtml(assignment.customer_name || "there")},</p>`
       + "<p>We have received your callback request.</p>"
       + `<p><strong>${escapeHtml(assignment.employee_name)}</strong> has been assigned to assist you.</p>`
       + "<p>Our property team will follow up with you about your requested callback time.</p>"
@@ -318,6 +320,7 @@ export async function queueCallbackConfirmationEmail(notificationId, { database 
   if (!when) return 0;
 
   const whenText = formatCallbackTimeLabel(when);
+  const logo = havenLogoEmailBlock();
   const payload = {
     from: config.havenEmailFrom,
     to: confirmation.customer_email,
@@ -328,7 +331,7 @@ export async function queueCallbackConfirmationEmail(notificationId, { database 
       `Your call on ${whenText} is confirmed with ${confirmation.employee_name}.`,
       `Contact: ${confirmation.employee_email}`,
     ].join("\n"),
-    html: `<p>Hello ${escapeHtml(confirmation.customer_name || "there")},</p>`
+    html: `${logo}<p>Hello ${escapeHtml(confirmation.customer_name || "there")},</p>`
       + `<p>Your call on ${escapeHtml(whenText)} is confirmed with <strong>${escapeHtml(confirmation.employee_name)}</strong>.</p>`
       + `<p>Contact: ${escapeHtml(confirmation.employee_email)}</p>`,
   };

@@ -6,6 +6,7 @@ process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-cha
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-that-is-at-least-thirty-two-characters";
 process.env.MAIL_WEBHOOK_URL = "";
 process.env.MAIL_WEBHOOK_SECRET = "";
+process.env.HAVEN_LOGO_URL ||= "https://haven.example.test/assets/haven-logo.png";
 
 const { submitSiteVisitConfirmationEmail } = await import("../src/services/channelService.js");
 const {
@@ -108,7 +109,7 @@ test("booking email is reported submitted only when SMTP accepts its recipient",
       user: "agent",
       password: "secret",
       from: "team@example.com",
-      bookingFrom: { name: "HAVEN AI Agent", address: "team@example.com" },
+      bookingFrom: { name: "HAVEN Real Estate", address: "team@example.com" },
     },
     createTransport(options) {
       transportOptions = options;
@@ -125,14 +126,15 @@ test("booking email is reported submitted only when SMTP accepts its recipient",
   assert.equal(result.status, "Submitted");
   assert.ok(result.submittedAt);
   assert.equal(email.to, "asha@example.com");
-  assert.deepEqual(email.from, { name: "HAVEN AI Agent", address: "team@example.com" });
-  assert.match(email.subject, /^ShinecoreX/);
+  assert.deepEqual(email.from, { name: "HAVEN Real Estate", address: "team@example.com" });
+  assert.match(email.subject, /^HAVEN Real Estate/);
   assert.match(email.text, /Asia\/Kolkata/);
   assert.match(email.text, /Porur Garden Villa/);
   assert.match(email.text, /Asha Kumar/);
   assert.match(email.text, /SCX-C07B7FDA66524C4A9C7D/);
-  assert.match(email.html, /HAVEN AI Agent/);
-  assert.match(email.html, /SHINECOREX/);
+  assert.match(email.html, /src="https:\/\/haven\.example\.test\/assets\/haven-logo\.png"/);
+  assert.match(email.html, /HAVEN Real Estate/);
+  assert.doesNotMatch(email.html, /SHINECOREX|HAVEN AI Agent/);
   assert.match(email.html, /Porur Garden Villa/);
   assert.match(email.html, /&lt;script&gt;/, "HTML content is escaped");
   assert.equal(transportOptions.requireTLS, true);

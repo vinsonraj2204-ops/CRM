@@ -28,20 +28,6 @@ const customerVerificationSessionMs = 10 * 60 * 1000;
 const yesAnswers = new Set(["yes", "yeah", "ya", "y", "ok", "okay", "sure", "aama", "seri"]);
 const noAnswers = new Set(["no", "nope", "n", "venam", "illa"]);
 const customerVerificationQuestion = "Please enter the customer's complete registered Indian mobile number to verify their identity.";
-const telegramMenuMessage = [
-  "Choose an option:",
-  "1. My Booking Details",
-  "2. New Property Booking",
-  "3. Update Existing Booking",
-  "4. Site Visit Information",
-  "5. Search Properties",
-  "6. AI Property Recommendations",
-  "7. Reschedule Site Visit",
-  "8. Cancel Site Visit",
-  "9. AI FAQ Assistant",
-  "10. Human Assistant",
-  "11. Customer Feedback",
-].join("\n");
 const phoneInstruction = "Please share your contact using the button below or type a 10-digit mobile number (e.g. 9444171990 or +919444171990)";
 const phoneQuestion = `${phoneInstruction}. Send /cancel to stop.`;
 const invalidPhoneReply = formatBookingError("That phone number isn't valid", phoneInstruction);
@@ -71,15 +57,9 @@ export function parseTelegramYesNo(value) {
   return null;
 }
 
-export function isNumberedTelegramMenuChoice(message) {
-  return typeof message === "string"
-    && /^(?:[1-9]|10|11)(?:[.)]\s*.*)?$/.test(message.trim());
-}
-
 export function parseTelegramGlobalIntent(message, { isCallback = false } = {}) {
   if (isCallback || typeof message !== "string") return null;
   const text = message.trim().toLowerCase().replace(/\s+/g, " ");
-  if (/^(?:\/menu(?:@[a-z0-9_]{5,32})?|menu|show (?:me )?(?:the )?menu)[.!? ]*$/.test(text)) return "menu";
   if (/^(?:my booking details|my bookings?|booking details|show (?:me )?my bookings?|check (?:my )?booking(?: details| status)?|view (?:my )?booking(?: details| status)?)[.!? ]*$/.test(text)) {
     return "my_bookings";
   }
@@ -253,12 +233,6 @@ export async function handleTelegramGlobalIntent({
           state: clearedState,
         };
       },
-    };
-  }
-  if (intent === "menu") {
-    return {
-      reply: telegramMenuMessage,
-      state: stateWithAction(clearedState, "telegram_main_menu"),
     };
   }
   if (intent === "update_email") {
@@ -1040,85 +1014,6 @@ export async function advanceTelegramPendingAction({
         reply: "Too many incorrect attempts. Please try again in 10 minutes or send /human for help.",
       };
     }
-  }
-
-  if (action === "telegram_main_menu") {
-    const numberedChoice = /^(\d+)(?:[.)]\s*|\s+)?(.*)$/.exec(text);
-    const option = numberedChoice ? Number(numberedChoice[1]) : null;
-    const choice = normalizedAnswer(numberedChoice?.[2] || text);
-    if (option === 1 || choice === "my booking details") {
-      return startTelegramBookingLookup(state, now);
-    }
-    if (option === 2 || choice === "new property booking") {
-      return handleTelegramBookingCommand({ command: "/book", chatId, state, database });
-    }
-    if (option === 3 || choice === "update existing booking") {
-      return handleTelegramBookingCommand({ command: "/reschedule", chatId, state, database });
-    }
-    if (option === 4 || choice === "site visit information") {
-      return handleTelegramBookingCommand({ command: "/myvisits", chatId, state, database });
-    }
-    if (option === 5 || choice === "search properties") {
-      const cleanState = clearTelegramBookingState(state);
-      return {
-        state: stateWithAction(cleanState, null),
-        reply: "Tell me an area, budget, or property type to search the CRM inventory. You can also say “anything” to browse available properties.",
-      };
-    }
-    if (option === 6 || choice === "ai property recommendations") {
-      const cleanState = clearTelegramBookingState(state);
-      return {
-        state: stateWithAction(cleanState, null),
-        reply: "What area, budget, property type, or bedroom count should I use for your recommendations?",
-      };
-    }
-    if (option === 7 || choice === "reschedule site visit") {
-      return handleTelegramBookingCommand({ command: "/reschedule", chatId, state, database });
-    }
-    if (option === 8 || choice === "cancel site visit") {
-      return handleTelegramBookingCommand({
-        command: "/cancel",
-        argumentsText: "visit",
-        chatId,
-        state,
-        database,
-      });
-    }
-    if (option === 9 || choice === "ai faq assistant") {
-      return {
-        state: stateWithAction(state, null),
-        reply: "Ask me a question about properties, pricing, amenities, or the booking process.",
-      };
-    }
-    if (option === 10 || choice === "human assistant" || choice === "human assistance") {
-      const nextState = stateWithAction(state, null);
-      return {
-        state: nextState,
-        reply: "",
-        afterPersist: async () => {
-          const handoff = await requestConversationHandoff(
-            conversationId,
-            "Customer requested human assistance from the Telegram menu.",
-            { database },
-          );
-          return {
-            state: nextState,
-            reply: handoff
-              ? "A team member has been notified and will follow up here."
-              : "I couldn't locate this conversation. Please send your message again or contact the ShinecoreX team.",
-          };
-        },
-      };
-    }
-    if (option === 11 || choice === "customer feedback") {
-      return {
-        state: stateWithAction(state, "customer_feedback", {
-          pendingCustomerFeedbackKey: randomUUID(),
-        }),
-        reply: "Please share your feedback for the ShinecoreX team (up to 2,000 characters).",
-      };
-    }
-    return { state, reply: telegramMenuMessage };
   }
 
   if (action === "customer_feedback") {
