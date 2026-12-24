@@ -3832,7 +3832,10 @@ function Communication({ user, initialConversationId, initialConversationChannel
   };
   const takeOver = () => {
     if (!selected) return;
-    void runAction("control", () => takeOverConversation(selected.id, user.id));
+    void runAction("control", () => takeOverConversation(
+      selected.id,
+      selected.assigned_to || user.id,
+    ));
   };
   const returnToAi = () => {
     if (!selected) return;

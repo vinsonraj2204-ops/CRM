@@ -101,13 +101,13 @@ test("assigned employee confirmation updates the same chat and queues one confir
   const messages = [...database.messages.values()];
   assert.equal(messages.length, 1);
   assert.equal(messages[0][0], "conversation-1");
-  assert.match(messages[0][4], /confirmed your callback for 2026-12-26 at 11:00/);
+  assert.match(messages[0][4], /Sam has confirmed your callback for 2026-12-26 at 11:00/);
   const emailInsert = database.queryCalls.find(({ statement }) => (
     statement.includes("INSERT INTO callback_assignment_email_deliveries")
   ));
   assert.ok(emailInsert);
   assert.match(emailInsert.statement, /'customer_confirmation'/);
-  assert.match(JSON.parse(emailInsert.values[3]).text, /has confirmed your callback/);
+  assert.match(JSON.parse(emailInsert.values[3]).text, /Sam has confirmed your callback/);
 
   await confirmCallbackTime("notification-1", { actor, database });
   assert.equal(database.messages.size, 1);

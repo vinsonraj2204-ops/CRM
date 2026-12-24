@@ -225,6 +225,10 @@ test("admins can reply to human-owned conversations without replacing their assi
     assert.equal(result.message.sender_id, assignedEmployeeId);
     assert.equal(result.message.sender_name, "CRM Administrator");
     assert.equal(result.conversation.assigned_to, previousEmployeeId);
+    assert.equal(
+      database.statements.some(({ statement }) => statement.startsWith("UPDATE conversations")),
+      false,
+    );
   } finally {
     pool.connect = originalConnect;
   }

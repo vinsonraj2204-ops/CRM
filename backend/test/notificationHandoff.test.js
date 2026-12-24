@@ -167,6 +167,54 @@ test("returning a Telegram conversation to AI clears assignment and acknowledges
   }]);
 });
 
+test("admin takeover preserves the selected employee and updates the linked lead", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT c.id, c.channel, c.control_mode")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "conversation-1",
+            channel: "live_chat",
+            control_mode: "ai",
+            control_version: 4,
+            waiting_for_employee: true,
+            assigned_to: "employee-1",
+            assigned_to_name: "Maya Chen",
+            lead_id: "lead-1",
+          }],
+        };
+      }
+      if (statement.includes("SELECT id, display_name FROM users")) {
+        return { rowCount: 1, rows: [{ id: "employee-1", display_name: "Maya Chen" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+
+  const result = await updateConversationControl(
+    "conversation-1",
+    "human",
+    { id: "admin-1", role: "admin", display_name: "CRM Administrator" },
+    "employee-1",
+    { database },
+  );
+
+  assert.equal(result.assigned_to, "employee-1");
+  const conversationUpdate = statements.find(({ statement }) => (
+    statement.startsWith("UPDATE conversations")
+  ));
+  assert.equal(conversationUpdate.values[4], "employee-1");
+  const leadAssignment = statements.find(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  ));
+  assert.deepEqual(leadAssignment.values, ["lead-1", "employee-1"]);
+});
+
 test("Telegram handoff creates a fresh notification after its previous request was acknowledged", async () => {
   const database = handoffDatabase({ acknowledgedNotification: true });
   const events = [];

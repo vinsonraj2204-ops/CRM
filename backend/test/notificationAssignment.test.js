@@ -21,7 +21,11 @@ function fakeDatabase(
   responseStatus = "Pending",
   controlMode = "human",
   kind = "customer_assistance",
-  { leadAssignmentExists = true } = {},
+  {
+    leadAssignmentExists = true,
+    notificationLeadId = "lead-1",
+    visitLeadId = "lead-1",
+  } = {},
 ) {
   const statements = [];
   const insertedMessageIds = new Set();
@@ -49,7 +53,7 @@ function fakeDatabase(
             site_visit_id: siteVisitId,
             conversation_id: conversationId,
             response_status: responseStatus,
-            lead_id: "lead-1",
+            lead_id: notificationLeadId || visitLeadId,
             visit_assigned_to: ownerId,
           }],
         };
@@ -141,8 +145,8 @@ test("callback assignment adds an employee message to the existing customer conv
   const database = fakeDatabase(null, "Pending", "ai", "callback_request");
 
   const options = {
-    actor: { id: nextEmployeeId, display_name: "Maya Chen", role: "employee" },
-    actorId: nextEmployeeId,
+    actor: { id: currentEmployeeId, display_name: "CRM Administrator", role: "admin" },
+    actorId: currentEmployeeId,
     database,
   };
   const result = await assignNotification(notificationId, nextEmployeeId, options);
@@ -154,7 +158,10 @@ test("callback assignment adds an employee message to the existing customer conv
   assert.equal(result.conversation_id, conversationId);
   assert.equal(insertedMessages.length, 2);
   assert.equal(insertedMessages[0].values[0], conversationId);
+  assert.equal(insertedMessages[0].values[2], nextEmployeeId);
+  assert.equal(insertedMessages[0].values[3], "Maya Chen");
   assert.match(insertedMessages[0].values[4], /callback request has been assigned to Maya Chen/);
+  assert.doesNotMatch(insertedMessages[0].values[4], /CRM Administrator/);
   assert.match(insertedMessages[0].values[4], /Our colleague will follow up with you about your requested callback time/);
   assert.match(insertedMessages[0].values[4], /requested callback time is 2026-12-24 at 3:00 PM/);
   assert.match(insertedMessages[0].values[4], /has not yet been confirmed/);
@@ -173,6 +180,36 @@ test("callback assignment adds an employee message to the existing customer conv
   ));
   assert.equal(emailQueueInserts.length, 4);
   assert.ok(emailQueueInserts.every(({ statement }) => statement.includes("ON CONFLICT")));
+  const customerAssignmentEmail = emailQueueInserts
+    .map(({ values }) => ({ recipientType: values[2], payload: JSON.parse(values[4]) }))
+    .find(({ recipientType }) => recipientType === "customer");
+  assert.match(customerAssignmentEmail.payload.text, /Maya Chen has been assigned/);
+  assert.doesNotMatch(customerAssignmentEmail.payload.text, /CRM Administrator/);
+});
+
+test("site visit assignment updates the linked lead owner", async () => {
+  const database = fakeDatabase(null, "Pending", "human", "site_visit", {
+    notificationLeadId: null,
+    visitLeadId: "lead-1",
+  });
+
+  await assignNotification(notificationId, nextEmployeeId, {
+    actor: { id: nextEmployeeId, display_name: "Maya Chen", role: "employee" },
+    actorId: nextEmployeeId,
+    database,
+  });
+
+  const leadAssignment = database.statements.find(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  ));
+  assert.ok(leadAssignment);
+  assert.deepEqual(leadAssignment.values, ["lead-1", nextEmployeeId]);
+  assert.match(leadAssignment.statement, /assigned_at = CASE/);
+  assert.ok(database.statements.some(({ statement }) => statement.includes("UPDATE site_visits")));
+  const notificationLookup = database.statements.find(({ statement }) => (
+    statement.includes("SELECT n.id, n.kind")
+  ));
+  assert.match(notificationLookup.statement, /COALESCE\(n\.lead_id, v\.lead_id\) AS lead_id/);
 });
 
 test("callback notification assignment rolls back if its exact linked lead is missing", async () => {

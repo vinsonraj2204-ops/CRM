@@ -383,7 +383,7 @@ export async function updateConversationControl(
     await client.query("BEGIN");
     const conversationResult = await client.query(
       `SELECT c.id, c.channel, c.control_mode, c.control_version,
-              c.waiting_for_employee, c.assigned_to,
+              c.waiting_for_employee, c.assigned_to, c.lead_id,
               assigned.display_name AS assigned_to_name
        FROM conversations c
        LEFT JOIN users assigned ON assigned.id = c.assigned_to
@@ -487,6 +487,23 @@ export async function updateConversationControl(
            )`,
           [conversationId],
         );
+      }
+    }
+    if (mode === "human" && targetAssigneeId && current.lead_id) {
+      const leadAssignment = await client.query(
+        `UPDATE leads
+         SET assigned_to = $2,
+             assigned_at = CASE
+               WHEN assigned_to IS DISTINCT FROM $2 THEN NOW()
+               ELSE COALESCE(assigned_at, NOW())
+             END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id`,
+        [current.lead_id, targetAssigneeId],
+      );
+      if (!leadAssignment.rowCount) {
+        throw new HttpError(409, "The conversation's linked CRM lead could not be assigned.", "CONVERSATION_LEAD_ASSIGNMENT_FAILED");
       }
     }
 
@@ -693,7 +710,8 @@ export async function assignNotification(
       throw new HttpError(403, "An authorized CRM employee is required.", "FORBIDDEN");
     }
     const notificationResult = await client.query(
-      `SELECT n.id, n.kind, n.lead_id, n.assigned_to, n.site_visit_id, n.conversation_id, n.response_status,
+      `SELECT n.id, n.kind, COALESCE(n.lead_id, v.lead_id) AS lead_id,
+              n.assigned_to, n.site_visit_id, n.conversation_id, n.response_status,
               n.callback_request_id,
               v.assigned_to AS visit_assigned_to,
               l.customer_name, l.email AS customer_email, l.phone AS customer_phone,
@@ -724,6 +742,10 @@ export async function assignNotification(
       throw new HttpError(404, "Conversation not found.", "CONVERSATION_NOT_FOUND");
     }
     const conversation = conversationResult.rows[0];
+    if (current.kind !== "callback_request"
+        && current.lead_id && conversation.lead_id && current.lead_id !== conversation.lead_id) {
+      throw new HttpError(409, "The notification and conversation do not link to the same CRM lead.", "REQUEST_LEAD_LINK_MISMATCH");
+    }
     if (current.kind === "callback_request") {
       if (!current.callback_request_id) {
         throw new HttpError(409, "This callback request has no stable callback reference.", "CALLBACK_REFERENCE_MISSING");
@@ -731,6 +753,10 @@ export async function assignNotification(
       if (!current.lead_id || current.lead_id !== conversation.lead_id) {
         throw new HttpError(409, "The callback notification and conversation do not link to the same CRM lead.", "CALLBACK_LEAD_LINK_MISMATCH");
       }
+    }
+    const linkedLeadId = current.lead_id || conversation.lead_id;
+    if (current.kind === "site_visit" && !linkedLeadId) {
+      throw new HttpError(409, "The site visit has no linked CRM lead to assign.", "SITE_VISIT_LEAD_LINK_MISSING");
     }
     if (actor.role !== "admin" && assignedTo !== actor.id) {
       throw new HttpError(403, "Only an administrator can assign a request to another employee.", "CONVERSATION_ASSIGNMENT_FORBIDDEN");
@@ -851,7 +877,7 @@ export async function assignNotification(
         ],
       );
     }
-    if (current.kind === "callback_request") {
+    if (linkedLeadId) {
       const leadAssignment = await client.query(
         `UPDATE leads
          SET assigned_to = $2,
@@ -862,11 +888,19 @@ export async function assignNotification(
              updated_at = NOW()
          WHERE id = $1
          RETURNING id`,
-        [current.lead_id, assignedTo],
+        [linkedLeadId, assignedTo],
       );
       if (!leadAssignment.rowCount) {
-        throw new HttpError(409, "The callback's linked CRM lead could not be assigned.", "CALLBACK_LEAD_ASSIGNMENT_FAILED");
+        const code = current.kind === "callback_request"
+          ? "CALLBACK_LEAD_ASSIGNMENT_FAILED"
+          : "REQUEST_LEAD_ASSIGNMENT_FAILED";
+        const message = current.kind === "callback_request"
+          ? "The callback's linked CRM lead could not be assigned."
+          : "The request's linked CRM lead could not be assigned.";
+        throw new HttpError(409, message, code);
       }
+    }
+    if (current.kind === "callback_request") {
       const requirements = current.requirements || {};
       const callback = requirements.callback_enquiry || requirements.callback_workflow || {};
       const preferred = callback.preferred_callback || {};
