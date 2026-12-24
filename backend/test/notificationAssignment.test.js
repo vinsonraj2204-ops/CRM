@@ -31,7 +31,7 @@ function fakeDatabase(
   } = {},
 ) {
   const statements = [];
-  const insertedMessageIds = new Set();
+  const insertedMessages = new Map();
   const emailDeliveryKeys = new Set();
   const client = {
     async query(statement, values = []) {
@@ -116,9 +116,21 @@ function fakeDatabase(
         return { rowCount: 1, rows: [{ id: String(emailDeliveryKeys.size) }] };
       }
       if (statement.startsWith("INSERT INTO chat_messages")) {
-        if (insertedMessageIds.has(values[1])) return { rowCount: 0, rows: [] };
-        insertedMessageIds.add(values[1]);
-        return { rowCount: 1, rows: [{ id: "109", content: values[5] }] };
+        if (insertedMessages.has(values[1])) return { rowCount: 0, rows: [] };
+        const isCallbackAssignment = statement.includes("'assistant', NULL, 'HAVEN Real Estate'");
+        const message = {
+          id: "109",
+          content: isCallbackAssignment ? values[2] : values[5],
+          ...(isCallbackAssignment ? { delivery_status: values[4] ? "queued" : "sent" } : {}),
+        };
+        insertedMessages.set(values[1], message);
+        return { rowCount: 1, rows: [message] };
+      }
+      if (statement.includes("SELECT id::text, content, delivery_status")) {
+        const message = insertedMessages.get(values[0]);
+        return message
+          ? { rowCount: 1, rows: [message] }
+          : { rowCount: 0, rows: [] };
       }
       if (statement.includes("INSERT INTO conversation_control_events")) {
         return { rowCount: 1, rows: [{ id: "3", created_at: "2026-12-17T00:00:00.000Z" }] };
@@ -149,7 +161,7 @@ test("notification assignment refuses to replace an employee without explicit re
   assert.equal(database.statements.at(-1).statement, "ROLLBACK");
 });
 
-test("callback assignment adds an employee message to the existing customer conversation", async () => {
+test("callback assignment queues one HAVEN notice in the existing customer conversation", async () => {
   const database = fakeDatabase(null, "Pending", "ai", "callback_request");
 
   const options = {
@@ -158,7 +170,7 @@ test("callback assignment adds an employee message to the existing customer conv
     database,
   };
   const result = await assignNotification(notificationId, nextEmployeeId, options);
-  await assignNotification(notificationId, nextEmployeeId, options);
+  const retryResult = await assignNotification(notificationId, nextEmployeeId, options);
 
   const insertedMessages = database.statements.filter(({ statement }) => (
     statement.startsWith("INSERT INTO chat_messages")
@@ -166,15 +178,24 @@ test("callback assignment adds an employee message to the existing customer conv
   assert.equal(result.conversation_id, conversationId);
   assert.equal(insertedMessages.length, 2);
   assert.equal(insertedMessages[0].values[0], conversationId);
-  assert.equal(insertedMessages[0].values[2], nextEmployeeId);
-  assert.equal(insertedMessages[0].values[3], "Maya Chen");
-  assert.match(insertedMessages[0].values[4], /callback request has been assigned to Maya Chen/);
-  assert.doesNotMatch(insertedMessages[0].values[4], /CRM Administrator/);
-  assert.match(insertedMessages[0].values[4], /Our colleague will follow up with you about your requested callback time/);
-  assert.match(insertedMessages[0].values[4], /requested callback time is 24 December 2026, 3:00 PM IST/);
-  assert.match(insertedMessages[0].values[4], /has not yet been confirmed/);
+  assert.match(insertedMessages[0].statement, /'assistant', NULL, 'HAVEN Real Estate'/);
+  assert.match(insertedMessages[0].values[2], /callback request has been assigned to Maya Chen/);
+  assert.doesNotMatch(insertedMessages[0].values[2], /CRM Administrator/);
+  assert.match(insertedMessages[0].values[2], /Our colleague will follow up with you about your requested callback time/);
+  assert.match(insertedMessages[0].values[2], /requested callback time is 24 December 2026, 3:00 PM IST/);
+  assert.match(insertedMessages[0].values[2], /has not yet been confirmed/);
   assert.equal(insertedMessages[0].values[1], `crm:haven-callback:${notificationId}:${nextEmployeeId}`);
   assert.equal(insertedMessages[0].values[1], insertedMessages[1].values[1]);
+  assert.equal(insertedMessages[0].values[4], true);
+  assert.match(insertedMessages[0].statement, /CASE WHEN \$5 THEN 'queued' ELSE 'sent' END/);
+  assert.equal(result.notification_messages.length, 1);
+  assert.equal(result.notification_messages[0].id, "109");
+  assert.equal(result.notification_messages[0].content, insertedMessages[0].values[2]);
+  assert.equal(retryResult.notification_messages[0].id, result.notification_messages[0].id);
+  assert.ok(database.statements.some(({ statement, values }) => (
+    statement.includes("control_mode = CASE WHEN $4 THEN 'human' ELSE control_mode END")
+    && values[3] === false
+  )));
   const leadAssignments = database.statements.filter(({ statement }) => (
     statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
   ));
@@ -346,7 +367,7 @@ test("an open callback can be assigned independently of the conversation owner",
     && values[1] === `crm:haven-callback:${callbackNotificationId}:${nextEmployeeId}`
   ));
   assert.ok(callbackMessage);
-  assert.match(callbackMessage.values[4], /assigned to Maya Chen/);
+  assert.match(callbackMessage.values[2], /assigned to Maya Chen/);
 });
 
 test("callback notification assignment rolls back if its exact linked lead is missing", async () => {
@@ -420,7 +441,7 @@ test("explicit notification reassignment updates the booking owner and preserves
     response_status: "Assigned",
     notification_message: {
       id: "109",
-      content: "Your ShinecoreX conversation is now assigned to Maya Chen.",
+      content: "Your HAVEN conversation is now assigned to Maya Chen.",
       event_type: "reassigned",
     },
   });

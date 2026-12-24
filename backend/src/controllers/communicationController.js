@@ -51,7 +51,6 @@ import {
   recordTelegramEmployeeReply,
   unlinkTelegramEmployeeFromChat,
 } from "../services/telegramEmployeeService.js";
-import { executeTelegramCustomerCommand } from "../services/telegramCustomerService.js";
 import { listActivity } from "../services/activityService.js";
 import {
   completeGmailAuthorization,
@@ -567,20 +566,28 @@ async function applyConversationControl(conversationId, mode, user, assignedTo) 
 }
 
 async function deliverControlNotification(conversationId, result) {
-  const { notification_message: notificationMessage, ...control } = result;
-  if (notificationMessage) {
+  const {
+    notification_message: notificationMessage,
+    notification_messages: notificationMessages = [],
+    ...control
+  } = result;
+  const messages = [
+    ...(notificationMessage ? [notificationMessage] : []),
+    ...notificationMessages,
+  ];
+  for (const message of messages) {
     try {
-      await sendChannelMessage(conversationId, notificationMessage.id, notificationMessage.content);
+      await sendChannelMessage(conversationId, message.id, message.content);
     } catch (error) {
       try {
-        await setMessageDeliveryStatus(notificationMessage.id, "failed");
+        await setMessageDeliveryStatus(message.id, "failed");
       } catch (statusError) {
-        console.error("Could not save failed conversation handoff delivery status.", {
+        console.error("Could not save failed conversation notification delivery status.", {
           errorCode: statusError?.code || statusError?.name || "DATABASE_ERROR",
         });
       }
-      console.error("Conversation handoff notification delivery failed.", {
-        eventType: notificationMessage.event_type,
+      console.error("Conversation notification delivery failed.", {
+        eventType: message.event_type,
         errorCode: error?.code || error?.name || "CHANNEL_DELIVERY_FAILED",
       });
     }
@@ -967,9 +974,6 @@ async function processInbound({
   };
 }
 
-const telegramWelcomeMessage =
-  formatTelegramPromptReply("greeting");
-
 export function parseTelegramStartCommand(value) {
   if (typeof value !== "string") return { isStart: false, token: null };
   const text = value.trim();
@@ -1140,6 +1144,7 @@ export async function postTelegramWebhook(request, response) {
   let text = callbackQuery
     ? "Selected an option"
     : typeof incoming.text === "string" ? incoming.text : incoming.caption || (contactEntry ? "Shared phone contact" : "");
+  const rawText = text;
   const callbackData = typeof callbackQuery?.data === "string" ? callbackQuery.data : null;
   if (!text && !attachmentMetadata.length && !contactEntry) {
     response.status(200).json({ success: true, data: { ignored: true } });
@@ -1406,7 +1411,7 @@ export async function postTelegramWebhook(request, response) {
     respondWebhookIfPending(response, 200, { success: true, data: result });
   }
   try {
-    const parsedCommand = startCommand.isStart ? parseTelegramCommand(text) : null;
+    let parsedCommand = startCommand.isStart ? parseTelegramCommand(text) : null;
     const storedRequirements = await getTelegramSearchState(chatId) || {};
     storedRequirementsForFailure = storedRequirements;
     telegramRequirements = storedRequirements;
@@ -1727,7 +1732,7 @@ export async function postTelegramWebhook(request, response) {
       return;
     }
 
-    if (!parsedCommand && parseTelegramYesNo(text)) {
+    if (!parsedCommand && !rawText.startsWith("/") && parseTelegramYesNo(text)) {
       await completeTelegramConversationReply({
         reply: "I don't have a pending yes/no question. Tell me an area to search, or say 'anything' to browse available properties.",
         state: storedTelegramState,
@@ -1754,146 +1759,27 @@ export async function postTelegramWebhook(request, response) {
     const linkedEmployee = isPrivateChat
       ? await getLinkedTelegramEmployee(chatId, telegramUserId)
       : null;
+    const rawParsedCommand = parseTelegramCommand(rawText);
+    if (linkedEmployee || isTelegramEmployeeLinkCodeCommand(rawParsedCommand, linkedEmployee, isPrivateChat)) {
+      parsedCommand = rawParsedCommand;
+    }
     const employeeLinkCodeCommand = isTelegramEmployeeLinkCodeCommand(
       parsedCommand,
       linkedEmployee,
       isPrivateChat,
     );
-    const customerCommandNames = new Set(["/link", "/unlink", "/leads", "/followup", "/myprofile"]);
-    if (parsedCommand && ["/human", "/agent", "/status"].includes(parsedCommand.name)) {
-      let sent;
-      if (linkedEmployee) {
-        sent = await sendTelegramEmployeeReply({
-          chatId,
-          telegramUserId,
-          command: parsedCommand.name,
-          text: "Manage customer handoff and conversation status in CRM Communication, where you can select the customer conversation.",
-        });
-        markReplySent();
-      } else {
-        await persistCommandInbound();
-        let replyText;
-        if (parsedCommand.name === "/status") {
-          const control = await getConversationControl(conversationId);
-          replyText = control.mode === "human" || control.waiting_for_employee
-            ? "Your conversation is with the ShinecoreX property team. Send your message here and an employee will follow up."
-            : "Your conversation is currently handled by the ShinecoreX AI assistant. Send /human if you'd like the property team to take over.";
-        } else {
-          try {
-            const current = await pool.query(
-              `SELECT control_mode, waiting_for_employee, assigned_to
-               FROM conversations WHERE id = $1`,
-              [conversationId],
-            );
-            const state = current.rows[0];
-            if (state?.control_mode === "human" || state?.waiting_for_employee) {
-              replyText = state.assigned_to
-                ? "A team member is already assigned. Please wait."
-                : "A team member has already been notified. Please wait.";
-            } else {
-              const control = await requestConversationHandoff(conversationId);
-              if (!control) {
-                replyText = "I couldn't locate this conversation. Please send your message again or contact the ShinecoreX team.";
-              } else {
-                let employeeOnline = false;
-                try {
-                  employeeOnline = await hasOnlineEmployees();
-                } catch (presenceError) {
-                  console.error("[TELEGRAM] Employee presence could not be checked.", {
-                    ...errorLogDetails(presenceError),
-                  });
-                }
-                replyText = employeeOnline
-                  ? "A team member has been notified and will reply here soon. Please wait."
-                  : "Your request is pending. A team member will reply here as soon as one is available.";
-              }
-            }
-          } catch (error) {
-            console.error("[TELEGRAM] Customer handoff request failed.", {
-              ...errorLogDetails(error),
-            });
-            replyText = "I couldn't notify the property team just now. Please try again shortly.";
-          }
-        }
-        sent = await sendPersistedTelegramCommandReply({
-          inbound: telegramCommandInbound,
-          text: replyText,
-          requirements: storedRequirements,
-          onReplySent: markReplySent,
-        });
-      }
+    if (parsedCommand && linkedEmployee && ["/human", "/agent", "/status"].includes(parsedCommand.name)) {
+      const sent = await sendTelegramEmployeeReply({
+        chatId,
+        telegramUserId,
+        command: parsedCommand.name,
+        text: "Manage customer handoff and conversation status in CRM Communication, where you can select the customer conversation.",
+      });
+      markReplySent();
       await finishWebhookUpdate("telegram", updateId);
       respondWebhookIfPending(response, 200, {
         success: true,
-        data: { customer_command: parsedCommand.name, message_id: sent.message_id },
-      });
-      return;
-    }
-    if (
-      parsedCommand
-      && !linkedEmployee
-      && customerCommandNames.has(parsedCommand.name)
-      && isPrivateChat
-      && !employeeLinkCodeCommand
-    ) {
-      if (
-        ["/leads", "/followup", "/myprofile"].includes(parsedCommand.name)
-        && !isTelegramCustomerVerificationActive(storedTelegramState)
-      ) {
-        const lockedUntil = Date.parse(storedTelegramState.verificationLockedUntil || "");
-        const locked = Number.isFinite(lockedUntil) && lockedUntil > Date.now();
-        const verificationState = {
-          ...storedTelegramState,
-          pendingAction: locked ? null : "ask_name",
-          pendingActionRetries: 0,
-          customerName: null,
-          customerPhone: null,
-          leadId: null,
-          verifiedLeadId: null,
-          verifiedUntil: null,
-          verificationMethod: null,
-          verificationOnly: true,
-          verificationCandidateLeadIds: [],
-          verificationCandidates: [],
-          customerVerificationVersion: 3,
-          bookingDraft: null,
-          selectedPropertyId: null,
-          selectedVisitId: null,
-        };
-        await completeTelegramConversationReply({
-          reply: locked
-            ? "Too many incorrect attempts. Please try again in 10 minutes or send /human for help."
-            : "What name should I use to find your CRM records?",
-          state: verificationState,
-          originalRequirements: storedRequirements,
-        });
-        return;
-      }
-      await persistCommandInbound();
-      let customerReply;
-      if (parsedCommand.name === "/link") {
-        customerReply = parsedCommand.arguments
-          ? "Customer account linking uses the secure ShinecoreX link sent to you from a booking or site-visit record. Telegram employee link codes are not customer account codes."
-          : "To securely link your Telegram account, open the secure ShinecoreX link from your CRM booking or site-visit record.";
-      } else {
-        const result = await executeTelegramCustomerCommand(
-          parsedCommand.name,
-          chatId,
-          parsedCommand.arguments,
-          { leadId: storedTelegramState.verifiedLeadId },
-        );
-        customerReply = result.message;
-      }
-      const sent = await sendPersistedTelegramCommandReply({
-        inbound: telegramCommandInbound,
-        text: customerReply,
-        requirements: storedRequirements,
-        onReplySent: markReplySent,
-      });
-      await finishWebhookUpdate("telegram", updateId);
-      respondWebhookIfPending(response, 200, {
-        success: true,
-        data: { customer_command: true, message_id: sent.message_id },
+        data: { employee_command: parsedCommand.name, message_id: sent.message_id },
       });
       return;
     }
@@ -2017,7 +1903,7 @@ export async function postTelegramWebhook(request, response) {
       && from.id !== null
       && String(incoming.chat.id) === String(from.id);
     const isBookingLookupStart = startCommand.token === "booking_lookup";
-    let telegramStartReply = startCommand.isStart ? telegramWelcomeMessage : undefined;
+    let telegramStartReply;
     let linkResult = null;
     if (startCommand.token && canLinkCustomerAccount && !isBookingLookupStart) {
       linkResult = await redeemTelegramCustomerLink({
@@ -2039,13 +1925,6 @@ export async function postTelegramWebhook(request, response) {
     if (linkResult?.status === "linked") {
       identityMetadata.linked_via = linkResult.linked_via || "crm_customer_link";
     }
-    if (linkResult?.status === "invalid") {
-      telegramStartReply = `That account-link invitation is expired or unavailable. Ask your CRM team for a new link.\n\n${telegramWelcomeMessage}`;
-    } else if (linkResult?.status === "conflict") {
-      telegramStartReply = `This Telegram account is already linked to a different CRM customer. Please contact the ShinecoreX team.\n\n${telegramWelcomeMessage}`;
-    } else if (linkResult?.status === "linked") {
-      telegramStartReply = `Your Telegram account is now linked to your ShinecoreX customer record.\n\n${telegramWelcomeMessage}`;
-    }
     if (!parsedCommand && messageIntent.intent === "phone_number") {
       await completeTelegramConversationReply({
         reply: "To use this mobile number for a booking, start a new property booking with /book and enter it when prompted.",
@@ -2057,7 +1936,7 @@ export async function postTelegramWebhook(request, response) {
     const isPropertySearch = messageIntent.intent === "property_search" && !isPropertyLookupCommand;
     const isDirectNaturalIntent = !parsedCommand
       && ["greeting", "other", "property_search"].includes(messageIntent.intent);
-    const shouldResolveSearchState = startCommand.isStart || isResetRequest || isDirectNaturalIntent || isPropertySearch;
+    const shouldResolveSearchState = isBookingLookupStart;
     let resolvedSearch = null;
     let directReply;
     let telegramReplyFactory;

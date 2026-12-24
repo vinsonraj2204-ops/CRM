@@ -23,7 +23,7 @@ export async function syncConversation(conversationId, payload, { database = poo
     )
   )) || callbackCandidates[0] || {};
   const callbackReference = callback.request_id || callback.idempotency_key;
-  const callbackRequestId = channel === "live_chat"
+  const callbackRequestId = ["live_chat", "telegram"].includes(channel)
     && typeof callbackReference === "string"
     ? callbackReference.trim()
     : "";
@@ -170,7 +170,9 @@ export async function syncConversation(conversationId, payload, { database = poo
          RETURNING id::text`,
         [channel, `New ${channel.replace("_", " ")} conversation`, payload.enquiry.summary || "", lead.id, conversationId],
       );
-      if (notification.rows[0]?.id) createdNotifications.push(notification.rows[0].id);
+      if (notification.rows[0]?.id) {
+        createdNotifications.push({ id: notification.rows[0].id, kind: "new_conversation" });
+      }
     }
 
     let callbackNotificationId = null;
@@ -198,7 +200,7 @@ export async function syncConversation(conversationId, payload, { database = poo
       );
       callbackNotificationId = notification.rows[0]?.id || null;
       if (callbackNotificationId) {
-        createdNotifications.push(callbackNotificationId);
+        createdNotifications.push({ id: callbackNotificationId, kind: "callback_request" });
       } else {
         const existing = await client.query(
           `SELECT id::text FROM notifications WHERE callback_request_id = $1`,
@@ -257,8 +259,8 @@ export async function syncConversation(conversationId, payload, { database = poo
       if (
         inserted.rowCount
         && message.role === "customer"
-        && !(channel === "live_chat" && isCallbackRequest)
-        && !(channel === "live_chat" && conversation.rows[0].mode === "ai")
+        && !isCallbackRequest
+        && !(["live_chat", "telegram"].includes(channel) && conversation.rows[0].mode === "ai")
         && !isHumanAssistanceRequest(message.content)
       ) {
         const notification = await client.query(
@@ -267,13 +269,15 @@ export async function syncConversation(conversationId, payload, { database = poo
            RETURNING id::text`,
           [channel, `New message from ${payload.customer.name || "customer"}`, message.content.slice(0, 500), lead.id, conversationId],
         );
-        if (notification.rows[0]?.id) createdNotifications.push(notification.rows[0].id);
+        if (notification.rows[0]?.id) {
+          createdNotifications.push({ id: notification.rows[0].id, kind: "customer_message" });
+        }
       }
     }
     await client.query("UPDATE conversations SET updated_at = NOW() WHERE id = $1", [conversationId]);
     await client.query("COMMIT");
     const callbackWasCreated = callbackNotificationId
-      && createdNotifications.includes(callbackNotificationId);
+      && createdNotifications.some(({ id }) => id === callbackNotificationId);
     if (callbackWasCreated) {
       emitNotificationEvent("notification:created", {
         notificationIds: [callbackNotificationId],
@@ -281,14 +285,18 @@ export async function syncConversation(conversationId, payload, { database = poo
         kind: "callback_request",
       });
     }
-    const otherCreatedNotifications = createdNotifications.filter((id) => (
-      id !== callbackNotificationId
-    ));
-    if (otherCreatedNotifications.length) {
+    const otherNotificationsByKind = new Map();
+    for (const notification of createdNotifications) {
+      if (notification.id === callbackNotificationId) continue;
+      const ids = otherNotificationsByKind.get(notification.kind) || [];
+      ids.push(notification.id);
+      otherNotificationsByKind.set(notification.kind, ids);
+    }
+    for (const [kind, notificationIds] of otherNotificationsByKind) {
       emitNotificationEvent("notification:created", {
-        notificationIds: otherCreatedNotifications,
+        notificationIds,
         channel,
-        kind: "customer_message",
+        kind,
       });
     }
     return {

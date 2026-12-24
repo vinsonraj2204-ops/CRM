@@ -465,7 +465,7 @@ test("an existing active handoff is not duplicated or rebroadcast", async () => 
   assert.deepEqual(events, []);
 });
 
-test("new customer messages emit the persisted notification after commit", async () => {
+test("AI-controlled Telegram turns do not emit individual customer-message notifications", async () => {
   const statements = [];
   const client = {
     async query(statement) {
@@ -539,12 +539,12 @@ test("new customer messages emit the persisted notification after commit", async
   }
 
   assert.equal(events.length, 1);
-  assert.equal(statements.filter((statement) => statement.startsWith("INSERT INTO notifications") && statement.includes("customer_message")).length, 1);
+  assert.equal(statements.filter((statement) => statement.startsWith("INSERT INTO notifications") && statement.includes("customer_message")).length, 0);
   assert.equal(events[0].event, "notification:created");
   assert.deepEqual(events[0].payload, {
-    notificationIds: ["new-conversation-notification", "message-notification"],
+    notificationIds: ["new-conversation-notification"],
     channel: "telegram",
-    kind: "customer_message",
+    kind: "new_conversation",
   });
 });
 
@@ -781,21 +781,70 @@ test("retries create one CRM callback notification and suppress duplicate custom
         id: "callback-message-2",
       }],
     }, { database });
+
+    const telegramPayload = {
+      ...payload,
+      channel: "telegram",
+      identity: { channel: "telegram", external_id: "haven-telegram-chat" },
+      enquiry: {
+        ...payload.enquiry,
+        requirements: {
+          ...payload.enquiry.requirements,
+          callback_workflow: {
+            request_id: "telegram-callback-request-1",
+            status: "SUBMITTING",
+          },
+          callback_enquiry: {
+            request_id: "telegram-callback-request-1",
+            status: "PENDING_ASSIGNMENT",
+          },
+        },
+      },
+      messages: [{
+        ...payload.messages[0],
+        id: "telegram-callback-message-1",
+      }],
+    };
+    const telegramDraft = {
+      ...telegramPayload,
+      enquiry: {
+        ...telegramPayload.enquiry,
+        requirements: {
+          callback_requested: true,
+          callback_status: "SUBMITTING",
+          callback_workflow: { status: "SUBMITTING" },
+          callback_enquiry: { status: "SUBMITTING" },
+        },
+      },
+      messages: [{
+        ...telegramPayload.messages[0],
+        id: "telegram-callback-draft",
+      }],
+    };
+    const callbackCountBeforeTelegram = statements.filter((statement) => (
+      statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")
+    )).length;
+    await syncConversation("haven-telegram-conversation", telegramDraft, { database });
+    assert.equal(statements.filter((statement) => (
+      statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")
+    )).length, callbackCountBeforeTelegram);
+    await syncConversation("haven-telegram-conversation", telegramPayload, { database });
+    await syncConversation("haven-telegram-conversation", telegramPayload, { database });
   } finally {
     setNotificationSocketServer(null);
   }
 
   assert.equal(statements.filter((statement) => (
     statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")
-  )).length, 4);
-  assert.equal(callbackNotifications.size, 2);
+  )).length, 6);
+  assert.equal(callbackNotifications.size, 3);
   const callbackEvents = events.filter(({ payload: eventPayload }) => (
     eventPayload.kind === "callback_request"
   ));
-  assert.equal(callbackEvents.length, 2);
+  assert.equal(callbackEvents.length, 3);
   assert.deepEqual(
     callbackEvents.map(({ payload: eventPayload }) => eventPayload.notificationIds[0]),
-    ["callback-notification-1", "callback-notification-2"],
+    ["callback-notification-1", "callback-notification-2", "callback-notification-3"],
   );
   assert.equal(statements.some((statement) => statement.includes("callback_assignment_email_deliveries")), false);
   assert.equal(statements.some((statement) => statement.includes("customer_message")), false);

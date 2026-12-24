@@ -855,14 +855,17 @@ export async function assignNotification(
        WHERE id = $1`,
       [current.site_visit_id, assignedTo],
     );
+    const callbackOnlyAssignment = current.kind === "callback_request" && !takeover;
     await client.query(
-      `UPDATE conversations SET assigned_to = $2, control_mode = 'human',
+      `UPDATE conversations SET assigned_to = $2,
+         control_mode = CASE WHEN $4 THEN 'human' ELSE control_mode END,
          control_version = control_version + CASE
-           WHEN control_mode <> 'human' OR waiting_for_employee OR assigned_to IS DISTINCT FROM $2 THEN 1
+           WHEN $4 AND (control_mode <> 'human' OR waiting_for_employee OR assigned_to IS DISTINCT FROM $2) THEN 1
            ELSE 0 END,
-         waiting_for_employee = $3, updated_at = NOW()
+         waiting_for_employee = CASE WHEN $4 THEN $3 ELSE waiting_for_employee END,
+         updated_at = NOW()
        WHERE id = $1`,
-      [current.conversation_id, assignedTo, !takeover],
+      [current.conversation_id, assignedTo, !takeover, !callbackOnlyAssignment],
     );
     if (callbackToProcess && callbackToProcess.id !== current.id) {
       await client.query(
@@ -873,32 +876,35 @@ export async function assignNotification(
         [callbackToProcess.id, assignedTo],
       );
     }
-    const stateChanged = conversation.control_mode !== "human"
+    const stateChanged = !callbackOnlyAssignment && (conversation.control_mode !== "human"
       || conversation.waiting_for_employee !== !takeover
-      || conversation.assigned_to !== assignedTo;
+      || conversation.assigned_to !== assignedTo);
     const controlVersion = Number(conversation.control_version) + Number(stateChanged);
-    const eventType = takeover
-      ? conversation.control_mode !== "human" || conversation.waiting_for_employee
-        ? "employee_takeover"
-        : conversation.assigned_to && conversation.assigned_to !== assignedTo
-          ? "reassigned"
-          : null
-      : conversation.assigned_to && conversation.assigned_to !== assignedTo
-        ? "reassigned"
-        : null;
+    let eventType = null;
+    if (!callbackOnlyAssignment) {
+      if (takeover) {
+        eventType = conversation.control_mode !== "human" || conversation.waiting_for_employee
+          ? "employee_takeover"
+          : conversation.assigned_to && conversation.assigned_to !== assignedTo
+            ? "reassigned"
+            : null;
+      } else if (conversation.assigned_to && conversation.assigned_to !== assignedTo) {
+        eventType = "reassigned";
+      }
+    }
     let controlNotice = null;
     if (eventType && stateChanged) {
       const notice = eventType === "employee_takeover" && conversation.channel === "telegram"
         ? {
           role: "employee",
           senderName: actor.display_name,
-          content: `A ShinecoreX team member, ${actor.display_name}, has joined this conversation and will help you here.`,
+          content: `A HAVEN team member, ${actor.display_name}, has joined this conversation and will help you here.`,
         }
         : eventType === "reassigned" && conversation.channel === "telegram"
           ? {
             role: "assistant",
-            senderName: "ShinecoreX Properties",
-            content: `Your ShinecoreX conversation is now assigned to ${employeeResult.rows[0].display_name}.`,
+            senderName: "HAVEN Real Estate",
+            content: `Your HAVEN conversation is now assigned to ${employeeResult.rows[0].display_name}.`,
           }
         : null;
       const event = await insertConversationControlEvent(client, {
@@ -917,7 +923,7 @@ export async function assignNotification(
         notice,
       });
       controlNotice = event.message;
-    } else if (!stateChanged) {
+    } else if (!stateChanged && !callbackOnlyAssignment) {
       controlNotice = await pendingControlNotice(
         client,
         current.conversation_id,
@@ -963,6 +969,7 @@ export async function assignNotification(
         throw new HttpError(409, message, code);
       }
     }
+    const callbackNotificationMessages = [];
     if (callbackToProcess) {
       const requirements = callbackToProcess.requirements || current.requirements || {};
       const callbackDetails = callbackTime(requirements);
@@ -973,16 +980,15 @@ export async function assignNotification(
         ? `The requested callback time is ${formatCallbackTimeLabel(callbackDetails)}. This is your preference and has not yet been confirmed.`
         : "Please coordinate a convenient callback time with your assigned colleague.";
       const messageId = `crm:haven-callback:${callbackToProcess.id}:${assignedTo}`;
-      await client.query(
+      const callbackMessageResult = await client.query(
         `INSERT INTO chat_messages (
            conversation_id, external_id, role, sender_id, sender_name, content, delivery_status, metadata
-         ) VALUES ($1, $2, 'employee', $3, $4, $5, 'sent', $6::jsonb)
+           ) VALUES ($1, $2, 'assistant', NULL, 'HAVEN Real Estate', $3,
+                     CASE WHEN $5 THEN 'queued' ELSE 'sent' END, $4::jsonb)
          ON CONFLICT (external_id) DO NOTHING`,
         [
           current.conversation_id,
           messageId,
-          assignedTo,
-          employeeResult.rows[0].display_name,
           `Your callback request has been assigned to ${employeeResult.rows[0].display_name}. Our colleague will follow up with you about your requested callback time. ${timeText}`,
           JSON.stringify({
             callback_request_id: callbackToProcess.callback_request_id,
@@ -991,8 +997,25 @@ export async function assignNotification(
               : null,
             assignment_status: "assigned",
           }),
+          conversation.channel === "telegram",
         ],
       );
+      let callbackMessage = callbackMessageResult.rows[0];
+      if (!callbackMessageResult.rowCount) {
+        const existingMessage = await client.query(
+          `SELECT id::text, content, delivery_status
+           FROM chat_messages WHERE external_id = $1`,
+          [messageId],
+        );
+        callbackMessage = existingMessage.rows[0];
+      }
+      if (conversation.channel === "telegram" && callbackMessage?.id) {
+        callbackNotificationMessages.push({
+          id: String(callbackMessage.id),
+          content: callbackMessage.content,
+          event_type: "callback_assignment",
+        });
+      }
       await client.query(
         "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
         [current.conversation_id],
@@ -1028,6 +1051,9 @@ export async function assignNotification(
       assigned_to_name: employeeResult.rows[0].display_name,
       response_status: takeover ? "Responded" : current.response_status === "Pending" ? "Assigned" : current.response_status,
       notification_message: controlNotice,
+      ...(callbackNotificationMessages.length
+        ? { notification_messages: callbackNotificationMessages }
+        : {}),
     };
   } catch (error) {
     await client.query("ROLLBACK");
