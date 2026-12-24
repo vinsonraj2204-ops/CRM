@@ -611,6 +611,7 @@ export type CrmNotification = {
   conversation_id: string | null;
   site_visit_id: string | null;
   callback_request_id?: string | null;
+  customer_identity_conflict?: boolean;
   employee_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
   customer_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
   customer_confirmation_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
@@ -1324,6 +1325,20 @@ export function confirmCallbackTime(id: string) {
 export function retryCallbackCustomerEmail(id: string) {
   return notificationActionRequest<{ id: string; status: "pending" }>(
     `/notifications/${encodeURIComponent(id)}/retry-customer-email`,
+    { method: "POST" },
+  );
+}
+
+export function retryCallbackEmail(
+  id: string,
+  recipientType: "employee" | "customer" | "customer_confirmation",
+) {
+  return notificationActionRequest<{
+    id: string;
+    status: "pending";
+    recipient_type: "employee" | "customer" | "customer_confirmation";
+  }>(
+    `/notifications/${encodeURIComponent(id)}/retry-email/${encodeURIComponent(recipientType)}`,
     { method: "POST" },
   );
 }

@@ -28,7 +28,17 @@ export async function syncConversation(conversationId, payload, { database = poo
     ? callbackReference.trim()
     : "";
   const isCallbackRequest = Boolean(callbackRequestId);
-  if (channel === "live_chat" && requirements.callback_requested === true && !callbackRequestId) {
+  const callbackSubmissionStarted = requirements.callback_status === "SUBMITTING"
+    || callbackCandidates.some((candidate) => (
+      typeof candidate.status === "string"
+      && candidate.status.toUpperCase() === "SUBMITTING"
+    ));
+  if (
+    channel === "live_chat"
+    && requirements.callback_requested === true
+    && callbackSubmissionStarted
+    && !callbackRequestId
+  ) {
     throw new HttpError(
       422,
       "The HAVEN callback request is missing its stable request reference.",
@@ -88,7 +98,7 @@ export async function syncConversation(conversationId, payload, { database = poo
           && incomingName.toLowerCase() !== priorName.toLowerCase()
         )
       );
-    const lead = await upsertLead({
+    const leadData = {
       customer_name: payload.customer.name,
       phone: payload.customer.phone,
       email: payload.customer.email || null,
@@ -99,10 +109,45 @@ export async function syncConversation(conversationId, payload, { database = poo
       budget: payload.enquiry.budget ?? null,
       requirements: payload.enquiry.requirements,
       notes: payload.enquiry.summary,
-    }, client, {
+    };
+    const leadOptions = {
       forceCreate,
       preserveSource: channel === "telegram" && payload.identity?.metadata?.verified === true,
-    });
+    };
+    let customerIdentityConflict = false;
+    let lead;
+    try {
+      lead = await upsertLead(leadData, client, leadOptions);
+    } catch (error) {
+      if (!isCallbackRequest || error.code !== "CUSTOMER_IDENTITY_CONFLICT") throw error;
+      const existingCallback = await client.query(
+        `SELECT lead_id
+         FROM notifications
+         WHERE callback_request_id = $1
+         FOR UPDATE`,
+        [callbackRequestId],
+      );
+      customerIdentityConflict = true;
+      lead = await upsertLead({
+        ...leadData,
+        requirements: {
+          ...(leadData.requirements || {}),
+          customer_identity_conflict: {
+            required: true,
+            reason: "phone_email_match_different_customers",
+            status: "review_required",
+          },
+        },
+      }, client, {
+        ...leadOptions,
+        forceCreate: !existingCallback.rowCount,
+        skipCustomerUpsert: true,
+        suppressNewLeadNotification: true,
+      });
+      console.warn("HAVEN callback contact conflict flagged for CRM review.", {
+        errorCode: "CUSTOMER_IDENTITY_CONFLICT",
+      });
+    }
     const conversation = await client.query(
       `INSERT INTO conversations (id, lead_id, channel, subject)
        VALUES ($1,$2,$3,$4)
@@ -130,6 +175,9 @@ export async function syncConversation(conversationId, payload, { database = poo
 
     let callbackNotificationId = null;
     if (callbackRequestId) {
+      const callbackNotificationBody = customerIdentityConflict
+        ? "Phone callback requested via HAVEN. Pending employee assignment. Contact conflict requires admin review; CRM customer records were not merged or overwritten."
+        : "Phone callback requested via HAVEN. Pending employee assignment.";
       const notification = await client.query(
         `INSERT INTO notifications (
            kind, channel, title, body, lead_id, conversation_id,
@@ -142,7 +190,7 @@ export async function syncConversation(conversationId, payload, { database = poo
          RETURNING id::text`,
         [
           channel,
-          "Phone callback requested via HAVEN. Pending employee assignment.",
+          callbackNotificationBody,
           lead.id,
           conversationId,
           callbackRequestId,
@@ -164,7 +212,7 @@ export async function syncConversation(conversationId, payload, { database = poo
              WHERE id = $1`,
             [
               callbackNotificationId,
-              "Phone callback requested via HAVEN. Pending employee assignment.",
+              callbackNotificationBody,
               lead.id,
               conversationId,
             ],

@@ -6,6 +6,7 @@ import { stableConversationId } from "./conversationIdentity.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
 import {
   callbackTime,
+  formatCallbackTimeLabel,
   queueCallbackAssignmentEmails,
   queueCallbackConfirmationEmail,
 } from "./callbackAssignmentService.js";
@@ -629,6 +630,8 @@ export async function listNotifications({ unread = false, pending = false, limit
             n.acknowledged_at, n.callback_confirmed_at,
             n.additional_question, n.response_deadline_at, n.response_status,
             n.first_response_at, n.sla_met,
+            COALESCE(l.requirements #>> '{customer_identity_conflict,reason}', '') <> ''
+              AS customer_identity_conflict,
             (SELECT delivery.status FROM callback_assignment_email_deliveries delivery
              WHERE delivery.notification_id = n.id AND delivery.recipient_type = 'employee'
              ORDER BY delivery.id DESC LIMIT 1) AS employee_email_status,
@@ -967,7 +970,7 @@ export async function assignNotification(
       const requestedCallbackTime = callbackDetails?.time;
       const timezone = callbackDetails?.timezone || "Asia/Kolkata";
       const timeText = callbackDate && requestedCallbackTime
-        ? `The requested callback time is ${callbackDate} at ${requestedCallbackTime} (${timezone}). This is your preference and has not yet been confirmed.`
+        ? `The requested callback time is ${formatCallbackTimeLabel(callbackDetails)}. This is your preference and has not yet been confirmed.`
         : "Please coordinate a convenient callback time with your assigned colleague.";
       const messageId = `crm:haven-callback:${callbackToProcess.id}:${assignedTo}`;
       await client.query(
@@ -1065,16 +1068,14 @@ export async function confirmCallbackTime(
     }
 
     const requirements = callback.requirements || {};
-    const callbackDetails = requirements.callback_enquiry || requirements.callback_workflow || {};
-    const preferred = callbackDetails.preferred_callback || {};
-    const date = preferred.date || requirements.preferred_callback_date;
-    const time = preferred.time || requirements.preferred_callback_time;
-    const timezone = preferred.timezone
-      || requirements.preferred_callback_timezone
-      || "Asia/Kolkata";
+    const callbackDetails = callbackTime(requirements);
+    const date = callbackDetails?.date;
+    const time = callbackDetails?.time;
+    const timezone = callbackDetails?.timezone || "Asia/Kolkata";
     if (!date || !time) {
       throw new HttpError(409, "A requested callback date and time are required.", "CALLBACK_TIME_MISSING");
     }
+    const callbackTimeLabel = formatCallbackTimeLabel(callbackDetails);
     const employeeResult = await client.query(
       "SELECT id, display_name FROM users WHERE id = $1 AND is_active = TRUE",
       [callback.assigned_to],
@@ -1100,7 +1101,7 @@ export async function confirmCallbackTime(
         messageId,
         callback.assigned_to,
         employeeResult.rows[0].display_name,
-        `${employeeResult.rows[0].display_name} has confirmed your callback for ${date} at ${time} (${timezone}).`,
+        `Your call on ${callbackTimeLabel} is confirmed with ${employeeResult.rows[0].display_name}.`,
         JSON.stringify({
           callback_request_id: callback.callback_request_id,
           confirmed_callback: { date, time, timezone },

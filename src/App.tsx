@@ -2,7 +2,7 @@ import { FormEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, use
 import { io } from "socket.io-client";
 import "./auth.css";
 import { CompanyLogo } from "./CompanyLogo";
-import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmCallbackTime, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryCallbackCustomerEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
+import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmCallbackTime, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryCallbackEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
 import { ReadableData } from "./ReadableData";
 import {
   getConversationScrollAction,
@@ -2891,9 +2891,24 @@ function communicationTime(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   const today = new Date();
-  return date.toDateString() === today.toDateString()
-    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleDateString([], { month: "short", day: "numeric" });
+  const dateInKolkata = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  return dateInKolkata.format(date) === dateInKolkata.format(today)
+    ? new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      }).format(date)
+    : new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        month: "short",
+        day: "numeric",
+      }).format(date);
 }
 
 function formatINR(value: number) {
@@ -4450,22 +4465,26 @@ function NotificationCountdown({ notification }: { notification: CrmNotification
 function SiteVisitNotificationCard({
   item,
   currentUserId,
+  isAdmin = false,
   compact = false,
   onViewDetails,
   onOpenConversation,
   onTakeOver,
   onAssign,
   onAcknowledge,
+  onConfirmCallbackTime,
   onDismiss,
 }: {
   item: CrmNotification;
   currentUserId: string;
+  isAdmin?: boolean;
   compact?: boolean;
   onViewDetails: (item: CrmNotification) => Promise<void>;
   onOpenConversation: (conversationId: string, channel: ConversationChannel | null, notificationId?: string) => Promise<void>;
   onTakeOver: (item: CrmNotification) => Promise<void>;
   onAssign: (item: CrmNotification) => Promise<void>;
   onAcknowledge: (id: string) => Promise<void>;
+  onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
   onDismiss?: (item: CrmNotification) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -4510,6 +4529,13 @@ function SiteVisitNotificationCard({
       setError(issue instanceof Error ? issue.message : "The notification action could not be completed.");
     }
   };
+  const markHandled = async () => {
+    if (isCallbackRequest && !item.callback_confirmed_at) {
+      if (!window.confirm("Confirm the call time as well?")) return;
+      await onConfirmCallbackTime(item);
+    }
+    await onAcknowledge(item.id);
+  };
 
   return <article className={`site-visit-notification ${compact ? "compact" : ""} ${item.response_status === "Overdue" ? "overdue" : ""}`}>
     <header className="site-visit-notification-head">
@@ -4542,11 +4568,15 @@ function SiteVisitNotificationCard({
         <span><Icon name="clock"/>Preferred visit time: {notificationVisitTimeInKolkata(item.starts_at)} IST</span>
       </>}
       {(isCustomerMessage || isCallbackRequest) && item.body && <p><strong>{isCallbackRequest ? "Callback request" : "Last message"}</strong>{item.body}</p>}
+      {isCallbackRequest && item.customer_identity_conflict && (
+        <span className="response-status-label">Phone and email match separate CRM customers; admin review required.</span>
+      )}
       {item.additional_question && <p><strong>Customer's question</strong>{item.additional_question}</p>}
       {item.response_deadline_at && <NotificationCountdown notification={item}/>}
       {isCallbackRequest && <>
         <span className="response-status-label">Employee email submission: {item.employee_email_status || (item.assigned_to ? "not queued" : "pending assignment")}</span>
         <span className="response-status-label">Customer email submission: {item.customer_email_status || (!item.email ? "waiting for customer email" : item.assigned_to ? "not queued" : "pending assignment")}</span>
+        <span className="response-status-label">Confirmation email: {item.customer_confirmation_email_status || (item.callback_confirmed_at ? "not queued" : "not confirmed")}</span>
       </>}
       <span className="response-status-label">Notification status: {item.notification_state}</span>
       {item.response_status && <span className="response-status-label">Response status: {item.response_status}</span>}
@@ -4557,10 +4587,13 @@ function SiteVisitNotificationCard({
       <button type="button" onClick={() => void runAction(() => onViewDetails(item))}>View details</button>
       {item.conversation_id && <button type="button" onClick={() => void runAction(() => onOpenConversation(item.conversation_id!, item.channel, item.id))}>Open conversation</button>}
       {item.conversation_id && <button type="button" onClick={() => void runAction(() => onAssign(item))}>{otherOwner ? "Reassign employee" : "Assign employee"}</button>}
+      {isCallbackRequest && item.assigned_to && (isAdmin || item.assigned_to === currentUserId) && item.requested_callback_date && item.requested_callback_time && !item.callback_confirmed_at && (
+        <button type="button" onClick={() => void runAction(() => onConfirmCallbackTime(item))}>Confirm requested time</button>
+      )}
       {item.conversation_id && !otherOwner && !isCallbackRequest && <button type="button" className="takeover" disabled={busy} onClick={() => void takeOver()}>
         {busy ? "Taking over…" : "Take over"}
       </button>}
-      {!item.acknowledged_at && <button type="button" onClick={() => void runAction(() => onAcknowledge(item.id))}>Mark handled</button>}
+      {!item.acknowledged_at && <button type="button" onClick={() => void runAction(markHandled)}>Mark handled</button>}
     </footer>
   </article>;
 }
@@ -4577,7 +4610,7 @@ function NotificationAssignmentDialog({
   onAssigned: (item: CrmNotification, assignedTo: string, reassign: boolean) => Promise<void>;
 }) {
   const [employees, setEmployees] = useState<CrmEmployee[]>([]);
-  const [selected, setSelected] = useState(notification.assigned_to || currentUserId);
+  const [selected, setSelected] = useState("");
   const [reassign, setReassign] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -4586,7 +4619,7 @@ function NotificationAssignmentDialog({
       .then((result) => setEmployees(result.users))
       .catch((issue: unknown) => setError(issue instanceof Error ? issue.message : "Unable to load employees."));
   }, []);
-  const requiresReassignment = Boolean(notification.assigned_to && notification.assigned_to !== selected);
+  const requiresReassignment = Boolean(notification.assigned_to && selected && notification.assigned_to !== selected);
   const submit = async () => {
     if (!selected || (requiresReassignment && !reassign)) return;
     setBusy(true);
@@ -4609,7 +4642,7 @@ function NotificationAssignmentDialog({
         <button type="button" onClick={onClose} disabled={busy} aria-label="Close dialog"><Icon name="close"/></button>
       </header>
       <div className="notification-assignment-summary">
-        <b>{notification.customer_name || "Customer"} · {notification.property_name || "Site visit"}</b>
+        <b>{notification.customer_name || "Customer"} · {notification.kind === "callback_request" ? "Phone callback" : notification.property_name || "Site visit"}</b>
         <span>{notification.phone || "Phone not provided"}</span>
       </div>
       <label className="notification-assignment-label">Assign to
@@ -4638,32 +4671,38 @@ function NotificationAssignmentDialog({
 function SiteVisitNotificationToast({
   item,
   currentUserId,
+  isAdmin,
   onViewDetails,
   onOpenConversation,
   onTakeOver,
   onAssign,
   onAcknowledge,
+  onConfirmCallbackTime,
   onDismiss,
 }: {
   item: CrmNotification;
   currentUserId: string;
+  isAdmin: boolean;
   onViewDetails: (item: CrmNotification) => Promise<void>;
   onOpenConversation: (conversationId: string, channel: ConversationChannel | null, notificationId?: string) => Promise<void>;
   onTakeOver: (item: CrmNotification) => Promise<void>;
   onAssign: (item: CrmNotification) => Promise<void>;
   onAcknowledge: (id: string) => Promise<void>;
+  onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
   onDismiss: (item: CrmNotification) => Promise<void>;
 }) {
   return <div className="site-visit-toast" role="status" aria-live="polite">
     <SiteVisitNotificationCard
       item={item}
       currentUserId={currentUserId}
+      isAdmin={isAdmin}
       compact
       onViewDetails={onViewDetails}
       onOpenConversation={onOpenConversation}
       onTakeOver={onTakeOver}
       onAssign={onAssign}
       onAcknowledge={onAcknowledge}
+      onConfirmCallbackTime={onConfirmCallbackTime}
       onDismiss={onDismiss}
     />
   </div>;
@@ -4680,7 +4719,7 @@ function NotificationDetailsDialog({
   onTakeOver,
   onAssign,
   onConfirmCallbackTime,
-  onRetryCustomerEmail,
+  onRetryCallbackEmail,
 }: {
   item: CrmNotification;
   error: string;
@@ -4692,7 +4731,7 @@ function NotificationDetailsDialog({
   onTakeOver: (item: CrmNotification) => Promise<void>;
   onAssign: (item: CrmNotification) => Promise<void>;
   onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
-  onRetryCustomerEmail: (item: CrmNotification) => Promise<void>;
+  onRetryCallbackEmail: (item: CrmNotification, recipientType: "employee" | "customer" | "customer_confirmation") => Promise<void>;
 }) {
   const [actionError, setActionError] = useState("");
   useEffect(() => {
@@ -4719,6 +4758,13 @@ function NotificationDetailsDialog({
       setActionError(issue instanceof Error ? issue.message : "The notification action could not be completed.");
     }
   };
+  const markHandled = async () => {
+    if (item.kind === "callback_request" && !item.callback_confirmed_at) {
+      if (!window.confirm("Confirm the call time as well?")) return;
+      await onConfirmCallbackTime(item);
+    }
+    await onAcknowledge(item.id);
+  };
   const isAssistance = item.kind === "customer_assistance";
   const recommendedAction = isAssistance
     ? "Take over the conversation or assign an employee, then reply to the customer."
@@ -4728,7 +4774,7 @@ function NotificationDetailsDialog({
   const callbackTimeLabel = item.requested_callback_at
     ? `${notificationDateInKolkata(item.requested_callback_at)} · ${notificationVisitTimeInKolkata(item.requested_callback_at)} IST`
     : item.requested_callback_date && item.requested_callback_time
-      ? `${item.requested_callback_date} · ${item.requested_callback_time} (${item.requested_callback_timezone || "Asia/Kolkata"})`
+      ? `${item.requested_callback_date} · ${item.requested_callback_time} IST`
       : null;
 
   return <div
@@ -4763,6 +4809,9 @@ function NotificationDetailsDialog({
         {item.starts_at && <div><span>VISIT</span><b>{notificationDateInKolkata(item.starts_at)} · {notificationVisitTimeInKolkata(item.starts_at)} IST</b></div>}
         <div><span>ASSIGNED EMPLOYEE</span><b>{item.assigned_to_name || "Not assigned"}</b></div>
         <div><span>NOTIFICATION STATUS</span><b>{item.notification_state}</b></div>
+        {item.kind === "callback_request" && item.customer_identity_conflict && (
+          <div><span>CONTACT REVIEW</span><b>Phone and email match separate CRM customers; no records were merged.</b></div>
+        )}
         {item.kind === "callback_request" && callbackTimeLabel && (
           <div><span>CALLBACK TIME</span><b>
             {callbackTimeLabel}
@@ -4771,6 +4820,12 @@ function NotificationDetailsDialog({
         )}
         {item.kind === "callback_request" && item.callback_confirmed_at && (
           <div><span>CONFIRMATION EMAIL</span><b>{item.customer_confirmation_email_status || "Not queued"}</b></div>
+        )}
+        {item.kind === "callback_request" && !item.callback_confirmed_at && (
+          <div><span>CONFIRMATION EMAIL</span><b>Not sent — callback time is not confirmed</b></div>
+        )}
+        {item.kind === "callback_request" && item.assigned_to && (
+          <div><span>EMPLOYEE EMAIL</span><b>{item.employee_email_status || "Not queued"}</b></div>
         )}
         {item.kind === "callback_request" && item.customer_email_status === "failed" && (
           <div><span>ASSIGNMENT EMAIL</span><b>Customer email failed; retry available</b></div>
@@ -4793,10 +4848,21 @@ function NotificationDetailsDialog({
         {item.kind === "callback_request"
           && item.assigned_to
           && (isAdmin || item.assigned_to === currentUserId)
+          && item.employee_email_status === "failed"
+          && <Button onClick={() => void runAction(() => onRetryCallbackEmail(item, "employee"))}>Retry employee email</Button>}
+        {item.kind === "callback_request"
+          && item.assigned_to
+          && (isAdmin || item.assigned_to === currentUserId)
           && item.customer_email_status === "failed"
-          && <Button onClick={() => void runAction(() => onRetryCustomerEmail(item))}>Retry customer email</Button>}
+          && <Button onClick={() => void runAction(() => onRetryCallbackEmail(item, "customer"))}>Retry customer email</Button>}
+        {item.kind === "callback_request"
+          && item.assigned_to
+          && (isAdmin || item.assigned_to === currentUserId)
+          && item.callback_confirmed_at
+          && item.customer_confirmation_email_status === "failed"
+          && <Button onClick={() => void runAction(() => onRetryCallbackEmail(item, "customer_confirmation"))}>Retry confirmation email</Button>}
         {isAssistance && item.conversation_id && <Button onClick={() => void runAction(() => onTakeOver(item))}>Take over</Button>}
-        {!item.acknowledged_at && <Button secondary onClick={() => void runAction(() => onAcknowledge(item.id))}>Mark handled</Button>}
+        {!item.acknowledged_at && <Button secondary onClick={() => void runAction(markHandled)}>Mark handled</Button>}
         <Button secondary onClick={onClose}>Close</Button>
       </footer>
     </section>
@@ -4805,12 +4871,14 @@ function NotificationDetailsDialog({
 
 function Notifications({
   currentUserId,
+  isAdmin,
   pendingNotificationCount,
   onAcknowledge,
   onViewDetails,
   onOpenConversation,
   onTakeOver,
   onAssign,
+  onConfirmCallbackTime,
   soundEnabled,
   soundReady,
   soundVolume,
@@ -4820,12 +4888,14 @@ function Notifications({
   onTestSound,
 }: {
   currentUserId: string;
+  isAdmin: boolean;
   pendingNotificationCount: number;
   onAcknowledge: (id: string) => Promise<void>;
   onViewDetails: (item: CrmNotification) => Promise<void>;
   onOpenConversation: (conversationId: string, channel: ConversationChannel | null, notificationId?: string) => Promise<void>;
   onTakeOver: (item: CrmNotification) => Promise<void>;
   onAssign: (item: CrmNotification) => Promise<void>;
+  onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
   soundEnabled: boolean;
   soundReady: boolean;
   soundVolume: number;
@@ -4943,6 +5013,7 @@ function Notifications({
               key={item.id}
               item={item}
               currentUserId={currentUserId}
+              isAdmin={isAdmin}
               onViewDetails={async (selected) => {
                 await onViewDetails(selected);
                 setNotifications((current) => current.map((item) => (
@@ -4957,6 +5028,7 @@ function Notifications({
               onTakeOver={onTakeOver}
               onAssign={onAssign}
               onAcknowledge={onAcknowledge}
+              onConfirmCallbackTime={onConfirmCallbackTime}
             />
           : <div className="notification-row-wrap" key={item.id} style={{ display: "flex", alignItems: "stretch", borderBottom: "1px solid var(--line)" }}>
               <button
@@ -5770,7 +5842,25 @@ function App() {
       void refresh();
       window.dispatchEvent(new Event("shinecorex:notifications-changed"));
     };
-    const refreshFromCreation = () => {
+    const refreshFromCreation = (payload: {
+      notificationId?: string;
+      notificationIds?: string[];
+      kind?: string;
+    } = {}) => {
+      if (payload.kind === "callback_request") {
+        const callbackIds = [
+          ...(payload.notificationIds || []),
+          ...(payload.notificationId ? [payload.notificationId] : []),
+        ];
+        callbackIds.forEach((id) => {
+          if (!id || notificationSeenIdsRef.current.has(id)) return;
+          notificationSeenIdsRef.current.add(id);
+          notificationSoundManagerRef.current?.playOnce(
+            id,
+            soundVolumeRef.current / 100,
+          );
+        });
+      }
       refreshFromSocket();
     };
     const refreshFromAcknowledgement = (payload: {
@@ -5994,23 +6084,35 @@ function App() {
   };
   const confirmCallbackTimeRequest=async(item:CrmNotification)=>{
     const updated=await confirmCallbackTime(item.id);
-    setNotificationDetails((current)=>current?.id===item.id?{
-      ...current,
-      callback_confirmed_at:updated.callback_confirmed_at,
-      requested_callback_date:updated.requested_callback_date,
-      requested_callback_time:updated.requested_callback_time,
-      requested_callback_timezone:updated.requested_callback_timezone,
-      assigned_to:updated.assigned_to,
-      assigned_to_name:updated.assigned_to_name,
-    }:current);
+    const updateConfirmation=(current:CrmNotification|null)=>current?.id===item.id?{
+        ...current,
+        callback_confirmed_at:updated.callback_confirmed_at,
+        requested_callback_date:updated.requested_callback_date,
+        requested_callback_time:updated.requested_callback_time,
+        requested_callback_timezone:updated.requested_callback_timezone,
+        assigned_to:updated.assigned_to,
+        assigned_to_name:updated.assigned_to_name,
+        customer_confirmation_email_status:current.customer_confirmation_email_status || "pending",
+      }:current;
+    setNotificationDetails(updateConfirmation);
+    setActiveToast(updateConfirmation);
     onCreated();
   };
-  const retryCallbackCustomerEmailRequest=async(item:CrmNotification)=>{
-    await retryCallbackCustomerEmail(item.id);
-    setNotificationDetails((current)=>current?.id===item.id?{
-      ...current,
-      customer_email_status:"pending",
-    }:current);
+  const retryCallbackEmailRequest=async(
+    item:CrmNotification,
+    recipientType:"employee"|"customer"|"customer_confirmation",
+  )=>{
+    await retryCallbackEmail(item.id,recipientType);
+    const statusField=recipientType==="employee"
+      ? "employee_email_status"
+      : recipientType==="customer"
+        ? "customer_email_status"
+        : "customer_confirmation_email_status";
+    const updateRetry=(current:CrmNotification|null)=>current?.id===item.id
+      ?{...current,[statusField]:"pending"}
+      :current;
+    setNotificationDetails(updateRetry);
+    setActiveToast(updateRetry);
     onCreated();
   };
   const openAssignment=async(item:CrmNotification)=>{
@@ -6023,12 +6125,14 @@ function App() {
     Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
     Communication:<Communication key={`${conversationTargetChannel || "live_chat"}:${conversationTarget || "communication"}`} user={user} initialConversationId={conversationTarget} initialConversationChannel={conversationTargetChannel} setPage={setPage}/>, Employees:<Employees user={user} reloadKey={reloadKey} onChanged={onCreated}/>, Activity:<Activity/>, Reports:<Reports/>, Notifications:<Notifications
       currentUserId={user.id}
+      isAdmin={user.role==="admin"}
       pendingNotificationCount={pendingNotificationCount}
       onAcknowledge={acknowledgeNotification}
       onViewDetails={viewNotificationDetails}
       onOpenConversation={openNotificationConversation}
       onTakeOver={takeOverNotificationRequest}
       onAssign={openAssignment}
+      onConfirmCallbackTime={confirmCallbackTimeRequest}
       soundEnabled={soundEnabled}
       soundReady={soundReady}
       soundVolume={soundVolume}
@@ -6056,11 +6160,13 @@ function App() {
     {activeToast&&<SiteVisitNotificationToast
       item={activeToast}
       currentUserId={user.id}
+      isAdmin={user.role==="admin"}
       onViewDetails={viewNotificationDetails}
       onOpenConversation={openNotificationConversation}
       onTakeOver={takeOverNotificationRequest}
       onAssign={openAssignment}
       onAcknowledge={acknowledgeNotification}
+      onConfirmCallbackTime={confirmCallbackTimeRequest}
       onDismiss={dismissToast}
     />}
     {notificationDetails&&<NotificationDetailsDialog
@@ -6074,7 +6180,7 @@ function App() {
       onTakeOver={takeOverNotificationRequest}
       onAssign={openAssignment}
       onConfirmCallbackTime={confirmCallbackTimeRequest}
-      onRetryCustomerEmail={retryCallbackCustomerEmailRequest}
+      onRetryCallbackEmail={retryCallbackEmailRequest}
     />}
     {assignmentTarget&&<NotificationAssignmentDialog
       notification={assignmentTarget}

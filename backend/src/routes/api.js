@@ -97,7 +97,7 @@ import {
   postMarkAllNotificationsRead,
   postNotificationAssignment,
   postCallbackTimeConfirmation,
-  postRetryCallbackCustomerEmail,
+  postRetryCallbackEmail,
   postNotificationTakeover,
   postTelegramWebhook,
   postConversationTakeover,
@@ -361,7 +361,9 @@ router.post("/notifications/:id/assign", authenticate, requireUser, validateNoti
 router.post("/notifications/:id/confirm-callback-time", authenticate, requireUser, validateNotificationId,
   asyncHandler(postCallbackTimeConfirmation));
 router.post("/notifications/:id/retry-customer-email", authenticate, requireUser, validateNotificationId,
-  asyncHandler(postRetryCallbackCustomerEmail));
+  asyncHandler(postRetryCallbackEmail));
+router.post("/notifications/:id/retry-email/:recipientType", authenticate, requireUser, validateNotificationId,
+  asyncHandler(postRetryCallbackEmail));
 router.post("/notifications/:id/viewed", authenticate, requireUser, validateNotificationId,
   asyncHandler(postNotificationViewed));
 router.post("/notifications/:id/acknowledge", authenticate, requireUser, validateNotificationId,

@@ -313,8 +313,10 @@ export async function syncLeadContactForBooking(id, data, { client = pool } = {}
 export async function upsertLead(data, client = pool, options = {}) {
   const forceCreate = options.forceCreate === true;
   const preserveSource = options.preserveSource === true;
+  const skipCustomerUpsert = options.skipCustomerUpsert === true;
+  const suppressNewLeadNotification = options.suppressNewLeadNotification === true;
   const customerName = normalizeCustomerName(data.customer_name);
-  const customer = await upsertCustomer(data, client, { preserveSource });
+  const customer = skipCustomerUpsert ? null : await upsertCustomer(data, client, { preserveSource });
   const phone = data.phone?.trim() || null;
   const phoneNormalized = phone ? normalizePhone(phone) || null : null;
   const emailNormalized = data.email?.trim().toLowerCase() || null;
@@ -433,22 +435,24 @@ export async function upsertLead(data, client = pool, options = {}) {
         [identity.channel, identity.external_id, lead.id, JSON.stringify(identity.metadata || {})],
       );
     }
-    await client.query(
-      `INSERT INTO notifications (kind, channel, title, body, lead_id)
-       VALUES ('new_lead', $1, $2, $3, $4)`,
-      [
-        identity?.channel || null,
-        `New lead: ${lead.customer_name}`,
-        data.notes || "A new customer lead was created.",
-        lead.id,
-      ],
-    );
+    if (!suppressNewLeadNotification) {
+      await client.query(
+        `INSERT INTO notifications (kind, channel, title, body, lead_id)
+         VALUES ('new_lead', $1, $2, $3, $4)`,
+        [
+          identity?.channel || null,
+          `New lead: ${lead.customer_name}`,
+          data.notes || "A new customer lead was created.",
+          lead.id,
+        ],
+      );
+    }
     return lead;
   }
 
   const duplicate = await client.query(`SELECT id FROM leads WHERE ${matchClauses.join(" OR ")} ORDER BY created_at ASC LIMIT 1`, matchValues);
   if (!duplicate.rowCount) throw new Error("A lead uniqueness conflict could not be resolved.");
-  return upsertLead(data, client);
+  return upsertLead(data, client, { ...options, forceCreate: false });
 }
 
 export async function listCustomers({ q = "", page = 1, limit = 100, database = pool } = {}) {

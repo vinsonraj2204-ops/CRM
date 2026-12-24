@@ -24,7 +24,54 @@ export function callbackTime(requirements) {
     || callbacks.map((callback) => callback.timezone).find(Boolean)
     || requirements?.preferred_callback_timezone
     || "Asia/Kolkata";
-  return date && time ? { date, time, timezone } : null;
+  const at = preferred.at
+    || callbacks.map((callback) => callback.preferred_callback_at).find(Boolean)
+    || requirements?.preferred_callback_at
+    || null;
+  return date && time ? { date, time, timezone, at } : null;
+}
+
+export function formatCallbackTimeLabel(when) {
+  const timeZone = "Asia/Kolkata";
+  if (when?.at) {
+    const instant = new Date(when.at);
+    if (!Number.isNaN(instant.getTime())) {
+      const date = new Intl.DateTimeFormat("en-IN", {
+        timeZone,
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }).format(instant);
+      const time = new Intl.DateTimeFormat("en-IN", {
+        timeZone,
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      }).format(instant);
+      return `${date}, ${time.toUpperCase()} IST`;
+    }
+  }
+
+  const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(when?.date || ""));
+  const date = isoDate
+    ? new Intl.DateTimeFormat("en-IN", {
+        timeZone: "UTC",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }).format(new Date(Date.UTC(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]))))
+    : String(when?.date || "");
+  const rawTime = String(when?.time || "").trim();
+  const clockTime = /^(\d{1,2}):(\d{2})$/.exec(rawTime);
+  let time = rawTime;
+  if (clockTime) {
+    const hours = Number(clockTime[1]);
+    const minutes = clockTime[2];
+    if (hours >= 0 && hours <= 23) {
+      time = `${hours % 12 || 12}:${minutes} ${hours >= 12 ? "PM" : "AM"}`;
+    }
+  }
+  return `${date}, ${time} IST`;
 }
 
 function escapeHtml(value) {
@@ -86,7 +133,7 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     return 0;
   }
 
-  const whenText = `${when.date} at ${when.time} (${when.timezone})`;
+  const whenText = formatCallbackTimeLabel(when);
   const preferences = preferenceSummary(assignment.requirements);
   const conversationUrl = new URL(config.crmWebUrl);
   conversationUrl.searchParams.set("conversation_id", assignment.conversation_id);
@@ -175,9 +222,9 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
   return queued;
 }
 
-export async function retryCallbackCustomerEmail(
+export async function retryCallbackEmail(
   notificationId,
-  { actor, database = pool } = {},
+  { actor, database = pool, recipientType = "customer" } = {},
 ) {
   const client = await database.connect();
   try {
@@ -185,8 +232,11 @@ export async function retryCallbackCustomerEmail(
     if (!actor || !["admin", "employee"].includes(actor.role)) {
       throw new HttpError(403, "An authorized CRM employee is required.", "FORBIDDEN");
     }
+    if (!["employee", "customer", "customer_confirmation"].includes(recipientType)) {
+      throw new HttpError(400, "The callback email recipient type is invalid.", "CALLBACK_EMAIL_RECIPIENT_INVALID");
+    }
     const notification = await client.query(
-      `SELECT assigned_to
+      `SELECT assigned_to, callback_confirmed_at
        FROM notifications
        WHERE id = $1 AND kind = 'callback_request'
        FOR UPDATE`,
@@ -202,33 +252,44 @@ export async function retryCallbackCustomerEmail(
     if (actor.role !== "admin" && actor.id !== assignedTo) {
       throw new HttpError(403, "Only the assigned employee or a manager can retry this email.", "CALLBACK_EMAIL_RETRY_FORBIDDEN");
     }
+    if (recipientType === "customer_confirmation" && !notification.rows[0].callback_confirmed_at) {
+      throw new HttpError(409, "Confirm the callback time before retrying its confirmation email.", "CALLBACK_NOT_CONFIRMED");
+    }
     const retry = await client.query(
       `UPDATE callback_assignment_email_deliveries
        SET status = 'pending', next_attempt_at = NOW(), lease_expires_at = NULL,
            last_error = NULL, updated_at = NOW()
        WHERE notification_id = $1 AND assigned_to = $2
-         AND recipient_type = 'customer' AND status = 'failed'
+         AND recipient_type = $3 AND status = 'failed'
        RETURNING id`,
-      [notificationId, assignedTo],
+      [notificationId, assignedTo, recipientType],
     );
     if (!retry.rowCount) {
+      const errorCode = recipientType === "customer"
+        ? "CALLBACK_CUSTOMER_EMAIL_NOT_FAILED"
+        : `CALLBACK_${recipientType.toUpperCase()}_EMAIL_NOT_FAILED`;
       throw new HttpError(
         409,
-        "There is no failed customer callback email to retry.",
-        "CALLBACK_CUSTOMER_EMAIL_NOT_FAILED",
+        `There is no failed ${recipientType.replaceAll("_", " ")} callback email to retry.`,
+        errorCode,
       );
     }
     await client.query("COMMIT");
     emitNotificationEvent("notification:updated", {
       notificationId: String(notificationId),
     });
-    return { id: String(notificationId), status: "pending" };
+    return { id: String(notificationId), status: "pending", recipient_type: recipientType };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   } finally {
     client.release();
   }
+}
+
+export async function retryCallbackCustomerEmail(notificationId, options = {}) {
+  const result = await retryCallbackEmail(notificationId, { ...options, recipientType: "customer" });
+  return { id: result.id, status: result.status };
 }
 
 export async function queueCallbackConfirmationEmail(notificationId, { database = pool } = {}) {
@@ -256,7 +317,7 @@ export async function queueCallbackConfirmationEmail(notificationId, { database 
   const when = callbackTime(confirmation.requirements);
   if (!when) return 0;
 
-  const whenText = `${when.date} at ${when.time} (${when.timezone})`;
+  const whenText = formatCallbackTimeLabel(when);
   const payload = {
     from: config.havenEmailFrom,
     to: confirmation.customer_email,
@@ -264,11 +325,11 @@ export async function queueCallbackConfirmationEmail(notificationId, { database 
     text: [
       `Hello ${confirmation.customer_name || "there"},`,
       "",
-      `${confirmation.employee_name} has confirmed your callback for ${whenText}.`,
+      `Your call on ${whenText} is confirmed with ${confirmation.employee_name}.`,
       `Contact: ${confirmation.employee_email}`,
     ].join("\n"),
     html: `<p>Hello ${escapeHtml(confirmation.customer_name || "there")},</p>`
-      + `<p><strong>${escapeHtml(confirmation.employee_name)}</strong> has confirmed your callback for ${escapeHtml(whenText)}.</p>`
+      + `<p>Your call on ${escapeHtml(whenText)} is confirmed with <strong>${escapeHtml(confirmation.employee_name)}</strong>.</p>`
       + `<p>Contact: ${escapeHtml(confirmation.employee_email)}</p>`,
   };
   const inserted = await database.query(

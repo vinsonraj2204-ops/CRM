@@ -101,14 +101,14 @@ test("assigned employee confirmation updates the same chat and queues one confir
   const messages = [...database.messages.values()];
   assert.equal(messages.length, 1);
   assert.equal(messages[0][0], "conversation-1");
-  assert.match(messages[0][4], /Sam has confirmed your callback for 2026-12-26 at 11:00/);
+  assert.equal(messages[0][4], "Your call on 26 December 2026, 11:00 AM IST is confirmed with Sam.");
   const emailInsert = database.queryCalls.find(({ statement }) => (
     statement.includes("INSERT INTO callback_assignment_email_deliveries")
   ));
   assert.ok(emailInsert);
   assert.match(emailInsert.statement, /'customer_confirmation'/);
   const customerEmail = JSON.parse(emailInsert.values[3]);
-  assert.match(customerEmail.text, /Sam has confirmed your callback/);
+  assert.match(customerEmail.text, /Your call on 26 December 2026, 11:00 AM IST is confirmed with Sam\./);
   assert.doesNotMatch(customerEmail.text, /crm\.example\.test|conversation_id=/);
   assert.doesNotMatch(customerEmail.html, /crm\.example\.test|conversation_id=/);
 

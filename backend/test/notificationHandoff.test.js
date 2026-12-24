@@ -705,6 +705,12 @@ test("retries create one CRM callback notification and suppress duplicate custom
     enquiry: {
       summary: "Phone callback requested",
       requirements: {
+        callback_requested: true,
+        callback_status: "SUBMITTING",
+        callback_workflow: {
+          request_id: "callback-request-1",
+          status: "SUBMITTING",
+        },
         callback_enquiry: { request_id: "callback-request-1", status: "PENDING_ASSIGNMENT" },
       },
     },
@@ -718,6 +724,31 @@ test("retries create one CRM callback notification and suppress duplicate custom
   };
 
   try {
+    const draftPayload = {
+      ...payload,
+      enquiry: {
+        ...payload.enquiry,
+        requirements: {
+          callback_requested: true,
+          callback_status: "COLLECTING",
+          callback_workflow: { status: "COLLECTING" },
+          callback_enquiry: { status: "COLLECTING" },
+        },
+      },
+      messages: [{
+        ...payload.messages[0],
+        id: "callback-draft-message",
+        content: "Phone call",
+      }],
+    };
+    await syncConversation("haven-callback-conversation", draftPayload, { database });
+    assert.equal(statements.filter((statement) => (
+      statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")
+    )).length, 0);
+    assert.equal(events.some(({ payload: eventPayload }) => (
+      eventPayload.kind === "callback_request"
+    )), false);
+
     await syncConversation("haven-callback-conversation", payload, { database });
     await syncConversation("haven-callback-conversation", payload, { database });
     await syncConversation("haven-callback-conversation", {
@@ -778,10 +809,113 @@ test("a callback marked requested without a stable request reference is rejected
       customer: { name: "Customer" },
       enquiry: {
         summary: "Phone callback requested",
-        requirements: { callback_requested: true, callback_enquiry: {} },
+        requirements: {
+          callback_requested: true,
+          callback_status: "SUBMITTING",
+          callback_workflow: { status: "SUBMITTING" },
+          callback_enquiry: { status: "SUBMITTING" },
+        },
       },
       messages: [],
     }, { database: { async connect() { throw new Error("Database should not be reached."); } } }),
     (error) => error.code === "CALLBACK_REFERENCE_MISSING" && error.status === 422,
   );
+});
+
+test("a callback with conflicting phone and email is saved and flagged without changing either customer", async () => {
+  const statements = [];
+  const callbackBodies = [];
+  const insertedLeadValues = [];
+  const events = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push(statement);
+      if (statement.includes("SELECT c.id, c.lead_id, l.customer_name")) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.includes("FROM customers") && statement.includes("RIGHT(")) {
+        return { rowCount: 2, rows: [
+          { id: "phone-customer", phone_match: true, email_match: false },
+          { id: "email-customer", phone_match: false, email_match: true },
+        ] };
+      }
+      if (statement.includes("WHERE callback_request_id = $1") && statement.includes("FOR UPDATE")) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.startsWith("INSERT INTO leads")) {
+        insertedLeadValues.push(values);
+        return { rowCount: 1, rows: [{
+          id: "callback-lead",
+          customer_name: "Customer",
+          phone: values[2],
+          email: values[4],
+          property_id: null,
+          source: "AI Agent",
+          status: "New",
+          budget: null,
+          requirements: JSON.parse(values[10]),
+          notes: "",
+        }] };
+      }
+      if (statement.includes("INSERT INTO conversations")) {
+        return { rowCount: 1, rows: [{ mode: "ai", version: 1, waiting_for_employee: false }] };
+      }
+      if (statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")) {
+        callbackBodies.push(values[1]);
+        return { rowCount: 1, rows: [{ id: "callback-notification" }] };
+      }
+      if (statement.startsWith("INSERT INTO notifications")) {
+        return { rowCount: 1, rows: [{ id: "new-conversation-notification" }] };
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) {
+        return { rowCount: 1, rows: [{ id: "message-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) { events.push({ room, event, payload }); },
+      };
+    },
+  });
+
+  try {
+    const result = await syncConversation("callback-conflict-conversation", {
+      channel: "web",
+      identity: { channel: "live_chat", external_id: "callback-conflict-conversation" },
+      customer: { name: "Customer", phone: "+919876543210", email: "customer@example.test" },
+      enquiry: {
+        summary: "Phone callback requested",
+        requirements: {
+          callback_requested: true,
+          callback_status: "SUBMITTING",
+          callback_workflow: { request_id: "callback-conflict-1", status: "SUBMITTING" },
+        },
+      },
+      messages: [{
+        id: "callback-conflict-message",
+        role: "customer",
+        sender_name: "Customer",
+        content: "Phone call",
+        occurred_at: "2026-01-01T10:00:00.000Z",
+      }],
+    }, { database });
+
+    assert.equal(result.lead_id, "callback-lead");
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  const storedRequirements = JSON.parse(insertedLeadValues[0][10]);
+  assert.equal(storedRequirements.customer_identity_conflict.required, true);
+  assert.equal(storedRequirements.customer_identity_conflict.status, "review_required");
+  assert.equal(callbackBodies.length, 1);
+  assert.match(callbackBodies[0], /admin review/);
+  assert.equal(statements.some((statement) => statement.startsWith("UPDATE customers SET")), false);
+  assert.equal(statements.some((statement) => statement.includes("INSERT INTO notifications") && statement.includes("'new_lead'")), false);
+  assert.equal(events.filter(({ payload }) => payload.kind === "callback_request").length, 1);
 });

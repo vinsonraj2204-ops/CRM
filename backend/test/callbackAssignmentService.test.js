@@ -9,9 +9,27 @@ process.env.HAVEN_EMAIL_FROM ||= "HAVEN Real Estate <haven@example.test>";
 
 const {
   dispatchPendingCallbackAssignmentEmails,
+  formatCallbackTimeLabel,
   queueCallbackAssignmentEmails,
+  retryCallbackEmail,
   retryCallbackCustomerEmail,
 } = await import("../src/services/callbackAssignmentService.js");
+
+test("callback time labels convert the requested instant to Asia/Kolkata", () => {
+  assert.equal(
+    formatCallbackTimeLabel({
+      date: "2026-12-26",
+      time: "11:00",
+      timezone: "Asia/Kolkata",
+      at: "2026-12-26T05:30:00.000Z",
+    }),
+    "26 December 2026, 11:00 AM IST",
+  );
+  assert.equal(
+    formatCallbackTimeLabel({ date: "2026-12-26", time: "19:00" }),
+    "26 December 2026, 7:00 PM IST",
+  );
+});
 
 test("assignment email requests are idempotent and identify the callback time as requested", async () => {
   const inserted = new Set();
@@ -233,5 +251,38 @@ test("a non-assigned employee cannot retry a callback customer email", async () 
       database: { async connect() { return client; } },
     }),
     (error) => error.code === "CALLBACK_EMAIL_RETRY_FORBIDDEN",
+  );
+});
+
+test("the assigned employee can retry a failed confirmation email after confirming the time", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT assigned_to")) {
+        return { rowCount: 1, rows: [{
+          assigned_to: "employee-1",
+          callback_confirmed_at: "2026-12-24T05:30:00.000Z",
+        }] };
+      }
+      if (statement.includes("UPDATE callback_assignment_email_deliveries")) {
+        return { rowCount: 1, rows: [{ id: "delivery-confirmation" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+
+  assert.deepEqual(
+    await retryCallbackEmail("42", {
+      actor: { id: "employee-1", role: "employee" },
+      database: { async connect() { return client; } },
+      recipientType: "customer_confirmation",
+    }),
+    { id: "42", status: "pending", recipient_type: "customer_confirmation" },
+  );
+  assert.deepEqual(
+    statements.find(({ statement }) => statement.includes("UPDATE callback_assignment_email_deliveries")).values,
+    ["42", "employee-1", "customer_confirmation"],
   );
 });
