@@ -16,9 +16,16 @@ const conversationId = "haven-conversation";
 const currentEmployeeId = "809f345d-7dc7-4e16-84d2-8e27dbecf2a0";
 const nextEmployeeId = "ef6539ad-22c4-4fd0-b662-e8bb1f83e64f";
 
-function fakeDatabase(ownerId, responseStatus = "Pending", controlMode = "human", kind = "customer_assistance") {
+function fakeDatabase(
+  ownerId,
+  responseStatus = "Pending",
+  controlMode = "human",
+  kind = "customer_assistance",
+  { leadAssignmentExists = true } = {},
+) {
   const statements = [];
   const insertedMessageIds = new Set();
+  const emailDeliveryKeys = new Set();
   const client = {
     async query(statement, values = []) {
       statements.push({ statement, values });
@@ -47,11 +54,12 @@ function fakeDatabase(ownerId, responseStatus = "Pending", controlMode = "human"
           }],
         };
       }
-      if (statement.includes("SELECT c.channel, c.control_mode")) {
+      if (statement.includes("SELECT c.channel, c.lead_id, c.control_mode")) {
         return {
           rowCount: 1,
           rows: [{
             channel: "telegram",
+            lead_id: "lead-1",
             control_mode: controlMode,
             control_version: 3,
             waiting_for_employee: false,
@@ -62,6 +70,38 @@ function fakeDatabase(ownerId, responseStatus = "Pending", controlMode = "human"
       }
       if (statement.includes("SELECT id, display_name, email FROM users")) {
         return { rowCount: 1, rows: [{ id: nextEmployeeId, display_name: "Maya Chen", email: "maya@example.com" }] };
+      }
+      if (statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")) {
+        return { rowCount: leadAssignmentExists ? 1 : 0, rows: [] };
+      }
+      if (statement.includes("SELECT n.id, n.lead_id, n.assigned_to, n.conversation_id, n.callback_request_id")) {
+        return { rowCount: 1, rows: [{
+          id: notificationId,
+          assigned_to: nextEmployeeId,
+          conversation_id: conversationId,
+          callback_request_id: "callback-request-1",
+          customer_name: "Customer One",
+          customer_email: "customer@example.com",
+          customer_phone: "+919876543210",
+          requirements: {
+            location: "Porur",
+            callback_enquiry: {
+              preferred_callback: {
+                date: "2026-12-24",
+                time: "3:00 PM",
+                timezone: "Asia/Kolkata",
+              },
+            },
+          },
+          employee_name: "Maya Chen",
+          employee_email: "maya@example.com",
+        }] };
+      }
+      if (statement.startsWith("INSERT INTO callback_assignment_email_deliveries")) {
+        const key = values[5];
+        if (emailDeliveryKeys.has(key)) return { rowCount: 0, rows: [] };
+        emailDeliveryKeys.add(key);
+        return { rowCount: 1, rows: [{ id: String(emailDeliveryKeys.size) }] };
       }
       if (statement.startsWith("INSERT INTO chat_messages")) {
         if (insertedMessageIds.has(values[1])) return { rowCount: 0, rows: [] };
@@ -114,11 +154,78 @@ test("callback assignment adds an employee message to the existing customer conv
   assert.equal(result.conversation_id, conversationId);
   assert.equal(insertedMessages.length, 2);
   assert.equal(insertedMessages[0].values[0], conversationId);
-  assert.match(insertedMessages[0].values[4], /Maya Chen has been assigned to assist you/);
+  assert.match(insertedMessages[0].values[4], /callback request has been assigned to Maya Chen/);
+  assert.match(insertedMessages[0].values[4], /Our colleague will follow up with you about your requested callback time/);
   assert.match(insertedMessages[0].values[4], /requested callback time is 2026-12-24 at 3:00 PM/);
   assert.match(insertedMessages[0].values[4], /has not yet been confirmed/);
   assert.equal(insertedMessages[0].values[1], `crm:haven-callback:${notificationId}:${nextEmployeeId}`);
   assert.equal(insertedMessages[0].values[1], insertedMessages[1].values[1]);
+  const leadAssignments = database.statements.filter(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  ));
+  assert.deepEqual(leadAssignments.map(({ values }) => values), [
+    ["lead-1", nextEmployeeId],
+    ["lead-1", nextEmployeeId],
+  ]);
+  assert.ok(leadAssignments.every(({ statement }) => statement.includes("assigned_at = CASE")));
+  const emailQueueInserts = database.statements.filter(({ statement }) => (
+    statement.startsWith("INSERT INTO callback_assignment_email_deliveries")
+  ));
+  assert.equal(emailQueueInserts.length, 4);
+  assert.ok(emailQueueInserts.every(({ statement }) => statement.includes("ON CONFLICT")));
+});
+
+test("callback notification assignment rolls back if its exact linked lead is missing", async () => {
+  const database = fakeDatabase(null, "Pending", "ai", "callback_request", {
+    leadAssignmentExists: false,
+  });
+
+  await assert.rejects(
+    assignNotification(notificationId, nextEmployeeId, {
+      actor: { id: nextEmployeeId, display_name: "Maya Chen", role: "employee" },
+      actorId: nextEmployeeId,
+      database,
+    }),
+    (error) => error.code === "CALLBACK_LEAD_ASSIGNMENT_FAILED",
+  );
+
+  assert.ok(database.statements.some(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  )));
+  assert.equal(database.statements.some(({ statement }) => statement.startsWith("INSERT INTO chat_messages")), false);
+  assert.equal(database.statements.at(-1).statement, "ROLLBACK");
+});
+
+test("callback notification assignment rejects a mismatched conversation-to-lead link", async () => {
+  const database = fakeDatabase(null, "Pending", "ai", "callback_request");
+  const conversationLookup = database.statements;
+  const originalConnect = database.connect;
+  database.connect = async () => {
+    const client = await originalConnect();
+    const originalQuery = client.query;
+    client.query = async (statement, values = []) => {
+      const result = await originalQuery(statement, values);
+      if (statement.includes("SELECT c.channel, c.lead_id")) {
+        return { rowCount: 1, rows: [{ ...result.rows[0], lead_id: "different-lead" }] };
+      }
+      return result;
+    };
+    return client;
+  };
+
+  await assert.rejects(
+    assignNotification(notificationId, nextEmployeeId, {
+      actor: { id: nextEmployeeId, display_name: "Maya Chen", role: "employee" },
+      actorId: nextEmployeeId,
+      database,
+    }),
+    (error) => error.code === "CALLBACK_LEAD_LINK_MISMATCH",
+  );
+
+  assert.equal(conversationLookup.some(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  )), false);
+  assert.equal(conversationLookup.at(-1).statement, "ROLLBACK");
 });
 
 test("explicit notification reassignment updates the booking owner and preserves its conversation", async () => {

@@ -61,6 +61,9 @@ export type CrmLead = {
   property_city?: string | null;
   property_type: string | null;
   property_price?: number | null;
+  assigned_to?: string | null;
+  assigned_at?: string | null;
+  assignment_status?: "assigned" | "unassigned";
   assigned_to_name?: string | null;
   site_visit_id?: string | null;
   site_visit_reference?: string | null;

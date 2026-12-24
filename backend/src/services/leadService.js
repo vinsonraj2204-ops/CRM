@@ -542,6 +542,9 @@ export async function listLeads({ q = "", status = "", page = 1, limit = 50, dat
            COALESCE(p.property_type, l.requirements->>'property_type',
                     l.requirements->'site_visit'->'property_snapshot'->>'property_type') AS property_type,
            COALESCE(p.price, NULLIF(l.requirements->'site_visit'->'property_snapshot'->>'price', '')::numeric) AS property_price,
+           l.assigned_to, l.assigned_at,
+           CASE WHEN COALESCE(l.assigned_to, lead_owner.user_id) IS NULL
+             THEN 'unassigned' ELSE 'assigned' END AS assignment_status,
            assignee.display_name AS assigned_to_name,
            visit.id AS site_visit_id,
            ('SV-' || UPPER(SUBSTRING(REPLACE(visit.id::text, '-', ''), 1, 12))) AS site_visit_reference,
@@ -605,7 +608,7 @@ export async function listLeads({ q = "", status = "", page = 1, limit = 50, dat
        ORDER BY assignments.changed_at DESC
        LIMIT 1
      ) lead_owner ON TRUE
-     LEFT JOIN users assignee ON assignee.id = lead_owner.user_id
+     LEFT JOIN users assignee ON assignee.id = COALESCE(l.assigned_to, lead_owner.user_id)
      ${where} ORDER BY l.updated_at DESC, l.created_at DESC, l.id DESC
      LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
     pageValues,

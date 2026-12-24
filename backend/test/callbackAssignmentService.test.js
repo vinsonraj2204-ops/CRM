@@ -22,6 +22,7 @@ test("assignment email requests are idempotent and identify the callback time as
           rowCount: 1,
           rows: [{
             id: "42",
+            lead_id: "lead-1",
             assigned_to: "employee-1",
             conversation_id: "conversation-1",
             callback_request_id: "callback-1",
@@ -59,14 +60,63 @@ test("assignment email requests are idempotent and identify the callback time as
   assert.equal(inserts.length, 4);
   assert.ok(inserts.some(([, , type, , payload]) => (
     type === "customer" && JSON.parse(payload).text.includes("not yet been confirmed")
+    && JSON.parse(payload).text.includes("We have received your callback request")
+    && JSON.parse(payload).text.includes("Our property team will follow up")
   )));
   assert.ok(inserts.some(([, , type, , payload]) => (
     type === "employee"
     && JSON.parse(payload).text.includes("Customer: Maya")
+    && JSON.parse(payload).text.includes("CRM lead: lead-1")
     && JSON.parse(payload).text.includes("Location: Porur")
     && JSON.parse(payload).text.includes("conversation_id=conversation-1")
   )));
   assert.equal(inserts[0][5], inserts[2][5]);
+});
+
+test("a missing employee email does not block the customer's callback update", async () => {
+  const inserts = [];
+  const database = {
+    async query(statement, values = []) {
+      if (statement.includes("FROM notifications n")) {
+        return { rowCount: 1, rows: [{
+          id: "42",
+          lead_id: "lead-1",
+          assigned_to: "employee-1",
+          conversation_id: "conversation-1",
+          callback_request_id: "callback-1",
+          customer_name: "Maya",
+          customer_email: "maya@example.test",
+          customer_phone: "+919876543210",
+          employee_name: "Sam Employee",
+          employee_email: null,
+          requirements: {
+            callback_enquiry: {
+              preferred_callback: {
+                date: "2026-12-26",
+                time: "11:00 AM",
+                timezone: "Asia/Kolkata",
+              },
+            },
+          },
+        }] };
+      }
+      if (statement.includes("INSERT INTO callback_assignment_email_deliveries")) {
+        inserts.push(values);
+        return { rowCount: 1, rows: [{ id: "delivery-1" }] };
+      }
+      throw new Error(`Unexpected query: ${statement}`);
+    },
+  };
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await queueCallbackAssignmentEmails("42", { database }), 1);
+  } finally {
+    console.error = originalConsoleError;
+  }
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0][2], "customer");
+  assert.doesNotMatch(JSON.parse(inserts[0][4]).text, /undefined/);
 });
 
 test("failed callback email submissions are retried with the stable idempotency key", async () => {

@@ -4535,8 +4535,8 @@ function SiteVisitNotificationCard({
       {item.additional_question && <p><strong>Customer's question</strong>{item.additional_question}</p>}
       {item.response_deadline_at && <NotificationCountdown notification={item}/>}
       {isCallbackRequest && <>
-        <span className="response-status-label">Employee email submission: {item.employee_email_status || (item.assigned_to ? "waiting for callback time" : "pending assignment")}</span>
-        <span className="response-status-label">Customer email submission: {item.customer_email_status || (!item.email ? "waiting for customer email" : "waiting for callback time")}</span>
+        <span className="response-status-label">Employee email submission: {item.employee_email_status || (item.assigned_to ? "not queued" : "pending assignment")}</span>
+        <span className="response-status-label">Customer email submission: {item.customer_email_status || (!item.email ? "waiting for customer email" : item.assigned_to ? "not queued" : "pending assignment")}</span>
       </>}
       <span className="response-status-label">Notification status: {item.notification_state}</span>
       {item.response_status && <span className="response-status-label">Response status: {item.response_status}</span>}

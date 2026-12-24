@@ -52,7 +52,7 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     return 0;
   }
   const result = await database.query(
-    `SELECT n.id, n.assigned_to, n.conversation_id, n.callback_request_id,
+    `SELECT n.id, n.lead_id, n.assigned_to, n.conversation_id, n.callback_request_id,
             l.customer_name, l.email AS customer_email, l.phone AS customer_phone,
             l.requirements, employee.display_name AS employee_name,
             employee.email AS employee_email
@@ -63,21 +63,29 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     [notificationId],
   );
   const assignment = result.rows[0];
-  if (!assignment?.employee_email) return 0;
+  if (!assignment) return 0;
   const when = callbackTime(assignment.requirements);
-  if (!when) return 0;
+  if (!when) {
+    console.error("HAVEN callback assignment emails were not queued because the requested callback time is missing.", {
+      notificationId: String(notificationId),
+      errorCode: "CALLBACK_TIME_MISSING",
+    });
+    return 0;
+  }
 
   const whenText = `${when.date} at ${when.time} (${when.timezone})`;
   const preferences = preferenceSummary(assignment.requirements);
   const conversationUrl = new URL(config.crmWebUrl);
   conversationUrl.searchParams.set("conversation_id", assignment.conversation_id);
   const details = [
+    `CRM lead: ${assignment.lead_id}`,
     `Customer: ${assignment.customer_name || "Customer"}`,
     `Phone: ${assignment.customer_phone || "Not provided"}`,
     `Email: ${assignment.customer_email}`,
     `Requested callback time (customer preference): ${whenText}`,
     "Assignment status: assigned; callback time is not yet confirmed.",
     `CRM conversation: ${conversationUrl.toString()}`,
+    `HAVEN conversation reference: ${assignment.conversation_id}`,
     "",
     "Property preferences:",
     ...(preferences.length ? preferences : ["No property preferences provided."]),
@@ -87,7 +95,9 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     to: assignment.employee_email,
     subject: `HAVEN callback request assigned: ${assignment.customer_name || "Customer"}`,
     text: `A HAVEN phone callback request has been assigned to you.\n\n${details}`,
-    html: `<p>A HAVEN phone callback request has been assigned to you.</p><pre>${escapeHtml(details)}</pre>`,
+    html: `<p>A HAVEN phone callback request has been assigned to you.</p>`
+      + `<pre>${escapeHtml(details)}</pre>`
+      + `<p><a href="${escapeHtml(conversationUrl.toString())}">Open the CRM conversation</a></p>`,
   };
   const customerEmail = {
     from: config.havenEmailFrom,
@@ -96,21 +106,40 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
     text: [
       `Hello ${assignment.customer_name || "there"},`,
       "",
+      "We have received your callback request.",
       `${assignment.employee_name} has been assigned to assist you.`,
+      "Our property team will follow up with you about your requested callback time.",
       `Your requested callback time is ${whenText}. This is your preference and has not yet been confirmed by the colleague.`,
-      `Contact: ${assignment.employee_email}`,
+      ...(assignment.employee_email ? [`Contact: ${assignment.employee_email}`] : []),
       `Conversation: ${conversationUrl.toString()}`,
     ].join("\n"),
     html: `<p>Hello ${escapeHtml(assignment.customer_name || "there")},</p>`
+      + "<p>We have received your callback request.</p>"
       + `<p><strong>${escapeHtml(assignment.employee_name)}</strong> has been assigned to assist you.</p>`
+      + "<p>Our property team will follow up with you about your requested callback time.</p>"
       + `<p>Your requested callback time is ${escapeHtml(whenText)}. This is your preference and has not yet been confirmed by the colleague.</p>`
-      + `<p>Contact: ${escapeHtml(assignment.employee_email)}</p>`,
+      + (assignment.employee_email
+        ? `<p>Contact: ${escapeHtml(assignment.employee_email)}</p>`
+        : ""),
   };
 
   let queued = 0;
-  const deliveries = [["employee", assignment.employee_email, employeeEmail]];
+  const deliveries = [];
+  if (assignment.employee_email) {
+    deliveries.push(["employee", assignment.employee_email, employeeEmail]);
+  } else {
+    console.error("HAVEN callback employee email was not queued because the assigned employee has no email address.", {
+      notificationId: String(notificationId),
+      errorCode: "ASSIGNED_EMPLOYEE_EMAIL_MISSING",
+    });
+  }
   if (assignment.customer_email) {
     deliveries.push(["customer", assignment.customer_email, customerEmail]);
+  } else {
+    console.error("HAVEN callback customer email was not queued because the lead has no email address.", {
+      notificationId: String(notificationId),
+      errorCode: "CALLBACK_CUSTOMER_EMAIL_MISSING",
+    });
   }
   for (const [recipientType, recipientEmail, payload] of deliveries) {
     const inserted = await database.query(

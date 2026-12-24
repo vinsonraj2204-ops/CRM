@@ -693,7 +693,7 @@ export async function assignNotification(
       throw new HttpError(403, "An authorized CRM employee is required.", "FORBIDDEN");
     }
     const notificationResult = await client.query(
-      `SELECT n.id, n.kind, n.assigned_to, n.site_visit_id, n.conversation_id, n.response_status,
+      `SELECT n.id, n.kind, n.lead_id, n.assigned_to, n.site_visit_id, n.conversation_id, n.response_status,
               n.callback_request_id,
               v.assigned_to AS visit_assigned_to,
               l.customer_name, l.email AS customer_email, l.phone AS customer_phone,
@@ -713,7 +713,7 @@ export async function assignNotification(
     }
 
     const conversationResult = await client.query(
-      `SELECT c.channel, c.control_mode, c.control_version, c.waiting_for_employee,
+      `SELECT c.channel, c.lead_id, c.control_mode, c.control_version, c.waiting_for_employee,
               c.assigned_to, assigned.display_name AS assigned_to_name
        FROM conversations c
        LEFT JOIN users assigned ON assigned.id = c.assigned_to
@@ -724,6 +724,14 @@ export async function assignNotification(
       throw new HttpError(404, "Conversation not found.", "CONVERSATION_NOT_FOUND");
     }
     const conversation = conversationResult.rows[0];
+    if (current.kind === "callback_request") {
+      if (!current.callback_request_id) {
+        throw new HttpError(409, "This callback request has no stable callback reference.", "CALLBACK_REFERENCE_MISSING");
+      }
+      if (!current.lead_id || current.lead_id !== conversation.lead_id) {
+        throw new HttpError(409, "The callback notification and conversation do not link to the same CRM lead.", "CALLBACK_LEAD_LINK_MISMATCH");
+      }
+    }
     if (actor.role !== "admin" && assignedTo !== actor.id) {
       throw new HttpError(403, "Only an administrator can assign a request to another employee.", "CONVERSATION_ASSIGNMENT_FORBIDDEN");
     }
@@ -751,7 +759,8 @@ export async function assignNotification(
            first_response_at = CASE WHEN $3 THEN COALESCE(first_response_at, NOW()) ELSE first_response_at END,
            sla_met = CASE WHEN $3 THEN COALESCE(response_deadline_at >= NOW(), FALSE) ELSE sla_met END,
            response_status = CASE WHEN $3 THEN 'Responded' ELSE
-             CASE WHEN response_status = 'Pending' THEN 'Assigned' ELSE response_status END
+             CASE WHEN kind = 'callback_request' AND response_status <> 'Resolved' THEN 'Assigned'
+               WHEN response_status = 'Pending' THEN 'Assigned' ELSE response_status END
            END,
            read_at = CASE WHEN $3 THEN COALESCE(read_at, NOW()) ELSE read_at END,
            acknowledged_at = CASE WHEN $3 THEN COALESCE(acknowledged_at, NOW()) ELSE acknowledged_at END
@@ -842,7 +851,22 @@ export async function assignNotification(
         ],
       );
     }
-    if (current.kind === "callback_request" && current.callback_request_id) {
+    if (current.kind === "callback_request") {
+      const leadAssignment = await client.query(
+        `UPDATE leads
+         SET assigned_to = $2,
+             assigned_at = CASE
+               WHEN assigned_to IS DISTINCT FROM $2 THEN NOW()
+               ELSE COALESCE(assigned_at, NOW())
+             END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id`,
+        [current.lead_id, assignedTo],
+      );
+      if (!leadAssignment.rowCount) {
+        throw new HttpError(409, "The callback's linked CRM lead could not be assigned.", "CALLBACK_LEAD_ASSIGNMENT_FAILED");
+      }
       const requirements = current.requirements || {};
       const callback = requirements.callback_enquiry || requirements.callback_workflow || {};
       const preferred = callback.preferred_callback || {};
@@ -865,7 +889,7 @@ export async function assignNotification(
           messageId,
           assignedTo,
           employeeResult.rows[0].display_name,
-          `${employeeResult.rows[0].display_name} has been assigned to assist you. ${timeText}`,
+          `Your callback request has been assigned to ${employeeResult.rows[0].display_name}. Our colleague will follow up with you about your requested callback time. ${timeText}`,
           JSON.stringify({
             callback_request_id: current.callback_request_id,
             requested_callback: callbackDate && callbackTime
