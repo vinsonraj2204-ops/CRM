@@ -30,7 +30,10 @@ test("greetings are classified without allowing a property query", () => {
   const intent = classifyTelegramMessage("Hi");
   assert.equal(intent.intent, "greeting");
   assert.equal(shouldSearchTelegramProperties(intent.intent, intent.filters), false);
-  assert.match(formatTelegramPromptReply(intent.intent), /how can i help you today/i);
+  const greeting = formatTelegramPromptReply(intent.intent);
+  assert.match(greeting, /welcome to haven real estate/i);
+  assert.match(greeting, /how can i help you today/i);
+  assert.match(greeting, /may i know your name/i);
   const unrelated = classifyTelegramMessage("Can you tell me more about your process?");
   assert.equal(unrelated.intent, "other");
   assert.equal(shouldSearchTelegramProperties(unrelated.intent, unrelated.filters), false);

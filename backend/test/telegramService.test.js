@@ -156,9 +156,7 @@ test("Telegram webhook registration sets the configured endpoint and verifies Te
     assert.equal(requests[0].body.url, "https://crm.unit.test/api/webhooks/telegram");
     assert.deepEqual(requests[0].body.allowed_updates, ["message", "callback_query"]);
     assert.notEqual(requests[0].body.secret_token, undefined);
-    assert.deepEqual(requests[1].body.commands, [
-      { command: "start", description: "Start HAVEN" },
-    ]);
+    assert.deepEqual(requests[1].body.commands, []);
   } finally {
     globalThis.fetch = originalFetch;
     pool.query = originalQuery;
@@ -198,9 +196,7 @@ test("Telegram webhook recovery changes the URL without dropping pending updates
       "getWebhookInfo",
       "setMyCommands",
     ]);
-    assert.deepEqual(requests[3].body.commands, [
-      { command: "start", description: "Start HAVEN" },
-    ]);
+    assert.deepEqual(requests[3].body.commands, []);
     assert.equal(requests[1].body.drop_pending_updates, false);
   } finally {
     globalThis.fetch = originalFetch;

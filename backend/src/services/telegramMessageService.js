@@ -354,7 +354,7 @@ export function shouldSearchTelegramProperties(intent, filters, browseAll = fals
 
 export function formatTelegramPromptReply(intent, filters = {}) {
   if (intent === "greeting") {
-    return "Hello! 👋 Welcome to ShinecoreX. How can I help you today?";
+    return "Hi! Welcome to HAVEN Real Estate. How can I help you today? May I know your name, please?";
   }
   if (intent === "other") {
     return "I can help you find available properties in Chennai. Tell me the area, your budget, and the property type or number of bedrooms you're looking for.";

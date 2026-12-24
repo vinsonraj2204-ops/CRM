@@ -736,7 +736,7 @@ async function processInbound({
   telegramStartReply,
   telegramCommandReply,
   telegramReplyFactory,
-  telegramReplySenderName = "ShinecoreX Properties",
+  telegramReplySenderName = "HAVEN Real Estate",
   telegramReplyMarkup,
   allowCommandInHumanMode = false,
   onReplySent = null,
@@ -968,7 +968,7 @@ async function processInbound({
 }
 
 const telegramWelcomeMessage =
-  "Hi! Welcome to HAVEN Real Estate. How can I help you today? May I know your name, please?";
+  formatTelegramPromptReply("greeting");
 
 export function parseTelegramStartCommand(value) {
   if (typeof value !== "string") return { isStart: false, token: null };
@@ -979,53 +979,7 @@ export function parseTelegramStartCommand(value) {
 }
 
 export function getTelegramCommandReply(value) {
-  if (typeof value !== "string" || value.trim()) return null;
-  const match = /^\/help(?:@[A-Za-z0-9_]{5,32})?(?:\s|$)/i.exec(value.trim());
-  if (!match) return null;
-  return [
-    "ShinecoreX property assistant commands:",
-    "/start — welcome message",
-    "/stop — stop this Telegram assistant session",
-    "/menu — show the 11 assistant options",
-    "/help — show these commands",
-    "/properties — browse available CRM properties",
-    "/property <ID or code> — show property details or search",
-    "/search — search by location, budget, or BHK",
-    "/location — set or update your preferred location",
-    "/budget <amount> — save and apply a maximum budget filter",
-    "/book — request a site visit",
-    "/bookings — view permitted booking information",
-    "/mybookings — view all bookings linked to your CRM customer",
-    "/booking — alias for verified booking details",
-    "/visit — view your next upcoming site visit",
-    "/myvisits — view upcoming and previous site visits",
-    "/reschedule — change an upcoming site-visit time",
-    "/human — ask the property team to take over",
-    "/agent — connect with a human employee (alias)",
-    "/status — show conversation status",
-    "/cancel — cancel a flow or choose a site visit to cancel",
-    "/leads — view permitted lead status",
-    "/followup — request a sales follow-up",
-    "/myprofile — view your linked customer profile",
-    "/email — update your verified CRM email address",
-    "/link — link a secure CRM customer or employee account",
-    "/unlink — disconnect your linked account",
-    "",
-    "CRM employee commands require a secure employee account link:",
-    "/employee — show all authorized employee commands",
-    "/myconversations — show conversations assigned to you (/myconversation alias)",
-    "/takeover <conversation-id> — take over a conversation",
-    "/returnai <conversation-id> — return a conversation to AI",
-    "/mytasks — show your assigned tasks (/mytask alias)",
-    "/followups — view authorized employee follow-ups",
-    "/visits — view visits permitted for your role",
-    "/link <code> — link your authenticated CRM employee account",
-    "/leads — view leads authorized for your role",
-    "/myprofile — view your linked CRM employee profile",
-    "/unlink — disconnect your employee account",
-    "",
-    "You can also ask a property question in your own words.",
-  ].join("\n");
+  return null;
 }
 
 export function parseTelegramCommand(value) {
@@ -1099,7 +1053,7 @@ export async function sendPersistedTelegramCommandReply({
   const reply = await processInboundImpl({
     ...inbound,
     telegramCommandReply: text,
-    telegramReplySenderName: "ShinecoreX Properties",
+    telegramReplySenderName: "HAVEN Real Estate",
     allowCommandInHumanMode: true,
     requirements,
     onReplySent,
@@ -2023,11 +1977,12 @@ export async function postTelegramWebhook(request, response) {
       return;
     }
     const supportedCommands = new Set([
+      "/start",
       ...telegramBotCommands.map(({ command }) => `/${command}`),
       "/reset",
     ]);
     if (parsedCommand && !supportedCommands.has(parsedCommand.name)) {
-      const unknownCommandReply = "That command isn't available. Send /help to see the supported commands, or ask your property question in a message.";
+      const unknownCommandReply = "That command isn't available. Ask your property question in a message.";
       let sent;
       if (linkedEmployee) {
         sent = await sendTelegramEmployeeReply({
@@ -2301,6 +2256,7 @@ export async function postTelegramWebhook(request, response) {
       messageMetadata: attachmentMetadata.length ? { attachments: attachmentMetadata } : undefined,
       telegramStartReply,
       telegramCommandReply: telegramStartReply ? undefined : directReply || commandReply || undefined,
+      telegramReplyMarkup: startCommand.isStart ? { remove_keyboard: true } : undefined,
       telegramReplyFactory,
       allowCommandInHumanMode: false,
       onReplySent: markReplySent,

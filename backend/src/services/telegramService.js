@@ -4,9 +4,7 @@ import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
 
 const API_BASE = "https://api.telegram.org";
-export const telegramBotCommands = [
-  { command: "start", description: "Start HAVEN" },
-];
+export const telegramBotCommands = [];
 
 async function setTelegramCommands(token) {
   const result = await telegramRequest(token, "setMyCommands", { commands: telegramBotCommands });
