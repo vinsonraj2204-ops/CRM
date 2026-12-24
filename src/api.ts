@@ -718,7 +718,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   try {
     response = await fetch(`${getApiBase()}${path}`, { ...options, headers });
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
+    if (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name)) {
       throw new Error("The request was cancelled or timed out.");
     }
     if (error instanceof TypeError) {
@@ -1270,6 +1270,7 @@ export function updateConversationControl(
   return apiRequest<unknown>(`/conversations/${encodeURIComponent(id)}/control`, {
     method: "PATCH",
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
   });
 }
 

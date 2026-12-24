@@ -312,8 +312,8 @@ export async function syncConversation(conversationId, payload, { database = poo
   }
 }
 
-export async function getConversationControl(conversationId) {
-  const result = await pool.query(
+export async function getConversationControl(conversationId, { database = pool } = {}) {
+  const result = await database.query(
     `SELECT c.control_mode AS mode, c.control_version AS version, c.waiting_for_employee,
             CASE WHEN callback.assigned_to IS NOT NULL THEN 'ASSIGNED' ELSE NULL END
               AS callback_assignment_status,

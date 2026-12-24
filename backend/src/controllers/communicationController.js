@@ -579,7 +579,28 @@ export async function patchConversationControl(request, response) {
 
 async function applyConversationControl(conversationId, mode, user, assignedTo) {
   const result = await updateConversationControl(conversationId, mode, user, assignedTo);
-  return deliverControlNotification(conversationId, result);
+  const {
+    notification_message: notificationMessage,
+    notification_messages: notificationMessages = [],
+    ...control
+  } = result;
+  console.info("Conversation control update persisted.", {
+    conversationId,
+    mode: control.mode,
+    version: control.version,
+    waitingForEmployee: control.waiting_for_employee,
+  });
+  void deliverControlNotification(conversationId, {
+    ...control,
+    notification_message: notificationMessage,
+    notification_messages: notificationMessages,
+  }).catch((error) => {
+    console.error("Could not dispatch conversation control notifications.", {
+      conversationId,
+      errorCode: error?.code || error?.name || "CHANNEL_DELIVERY_FAILED",
+    });
+  });
+  return control;
 }
 
 async function deliverControlNotification(conversationId, result) {

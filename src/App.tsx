@@ -3685,6 +3685,10 @@ function Communication({ user, initialConversationId, initialConversationChannel
       setMessageRefresh((value) => value + 1);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "The conversation could not be updated.");
+      if (label === "control") {
+        setListRefresh((value) => value + 1);
+        setMessageRefresh((value) => value + 1);
+      }
     } finally {
       setBusy("");
     }

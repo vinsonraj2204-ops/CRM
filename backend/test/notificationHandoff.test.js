@@ -14,7 +14,12 @@ const {
   markNotificationViewed,
   updateConversationControl,
 } = await import("../src/services/communicationService.js");
-const { requestConversationHandoff, syncConversation } = await import("../src/services/conversationService.js");
+const {
+  getConversationControl,
+  requestConversationHandoff,
+  syncConversation,
+} = await import("../src/services/conversationService.js");
+const { shouldProcessTelegramWithAi } = await import("../src/controllers/communicationController.js");
 const {
   hasOnlineEmployees,
   setNotificationSocketServer,
@@ -158,6 +163,8 @@ test("returning a Telegram conversation to AI clears assignment and acknowledges
   }
 
   const conversationUpdate = statements.find(({ statement }) => statement.startsWith("UPDATE conversations"));
+  assert.equal(conversationUpdate.values[1], "ai");
+  assert.equal(conversationUpdate.values[3], false);
   assert.equal(conversationUpdate.values[4], null);
   assert.ok(statements.some(({ statement }) => statement.startsWith("UPDATE leads")));
   assert.deepEqual(events, [{
@@ -165,6 +172,112 @@ test("returning a Telegram conversation to AI clears assignment and acknowledges
     event: "notification:acknowledged",
     payload: { notificationIds: ["handoff-1"] },
   }]);
+});
+
+test("returning to AI persists through a refreshed conversation read", async () => {
+  const state = {
+    mode: "human",
+    version: 4,
+    waiting_for_employee: false,
+    assigned_to: "employee-1",
+  };
+  const client = {
+    async query(statement, values = []) {
+      if (statement.includes("SELECT c.id, c.channel, c.control_mode")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "conversation-1",
+            channel: "telegram",
+            control_mode: state.mode,
+            control_version: state.version,
+            waiting_for_employee: state.waiting_for_employee,
+            assigned_to: state.assigned_to,
+            assigned_to_name: "Employee",
+            lead_id: "lead-1",
+          }],
+        };
+      }
+      if (statement.startsWith("UPDATE conversations")) {
+        [state.mode, state.version, state.waiting_for_employee, state.assigned_to] = [
+          values[1], values[2], values[3], values[4],
+        ];
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) {
+        return { rowCount: 1, rows: [{ id: "control-message-1", content: "AI is available." }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = {
+    async connect() { return client; },
+    async query() {
+      return {
+        rowCount: 1,
+        rows: [{
+          mode: state.mode,
+          version: state.version,
+          waiting_for_employee: state.waiting_for_employee,
+        }],
+      };
+    },
+  };
+
+  await updateConversationControl(
+    "conversation-1",
+    "ai",
+    { id: "employee-1", role: "employee", display_name: "Employee" },
+    null,
+    { database },
+  );
+  const refreshed = await getConversationControl("conversation-1", { database });
+
+  assert.deepEqual(refreshed, {
+    mode: "ai",
+    version: 5,
+    waiting_for_employee: false,
+  });
+  assert.equal(shouldProcessTelegramWithAi(refreshed), true);
+});
+
+test("failed Return to AI update rolls back and reports the database error", async () => {
+  const statements = [];
+  const client = {
+    async query(statement) {
+      statements.push(statement);
+      if (statement.includes("SELECT c.id, c.channel, c.control_mode")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "conversation-1",
+            channel: "telegram",
+            control_mode: "human",
+            control_version: 4,
+            waiting_for_employee: false,
+            assigned_to: "employee-1",
+            assigned_to_name: "Employee",
+          }],
+        };
+      }
+      if (statement.startsWith("UPDATE conversations")) throw new Error("database write failed");
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+
+  await assert.rejects(
+    updateConversationControl(
+      "conversation-1",
+      "ai",
+      { id: "employee-1", role: "employee", display_name: "Employee" },
+      null,
+      { database },
+    ),
+    /database write failed/,
+  );
+  assert.ok(statements.includes("ROLLBACK"));
 });
 
 test("admin takeover preserves the selected employee and updates the linked lead", async () => {
