@@ -64,7 +64,10 @@ export function parseTelegramGlobalIntent(message, { isCallback = false } = {}) 
     return "my_bookings";
   }
   if (/^(?:new property booking|new booking|book a property)[.!? ]*$/.test(text)) return "new_booking";
-  if (/^(?:update existing booking|change existing booking|reschedule site visit)[.!? ]*$/.test(text)) {
+  if (/^(?:update existing booking|change existing booking)[.!? ]*$/.test(text)) {
+    return "update_booking";
+  }
+  if (/^reschedule site visit[.!? ]*$/.test(text)) {
     return "change_visit";
   }
   if (/^(?:site visit information|site visit details|visit information|visit details)[.!? ]*$/.test(text)) {
@@ -98,6 +101,50 @@ export function parseTelegramGlobalIntent(message, { isCallback = false } = {}) 
   return null;
 }
 
+export const telegramMainMenuOptions = [
+  { number: "1", label: "My Booking Details", intent: "my_bookings" },
+  { number: "2", label: "New Property Booking", intent: "new_booking" },
+  { number: "3", label: "Update Existing Booking", intent: "update_booking" },
+  { number: "4", label: "Site Visit Information", intent: "site_visit_info" },
+  { number: "5", label: "Search Property", intent: "search_properties" },
+  { number: "6", label: "AI Property Recommendations", intent: "property_recommendations" },
+  { number: "7", label: "Reschedule Site Visit", intent: "change_visit" },
+  { number: "8", label: "Cancel Visit", intent: "cancel_visit" },
+  { number: "9", label: "Human Assistant", intent: "human_assistant" },
+];
+
+export const telegramMainMenuWelcome = [
+  "Hi! Welcome to HAVEN Property Assistant.",
+  "",
+  "How can I help you today? Please choose an option below.",
+].join("\n");
+
+export function getTelegramMainMenuReplyMarkup() {
+  return {
+    inline_keyboard: [
+      telegramMainMenuOptions.slice(0, 2),
+      telegramMainMenuOptions.slice(2, 4),
+      telegramMainMenuOptions.slice(4, 6),
+      telegramMainMenuOptions.slice(6, 8),
+      telegramMainMenuOptions.slice(8),
+    ].map((row) => row.map(({ number, label }) => ({
+      text: `${number}. ${label}`,
+      callback_data: `haven:menu:${number}`,
+    }))),
+  };
+}
+
+export function parseTelegramMenuSelection({ callbackData, message, menuActive = false } = {}) {
+  const callbackMatch = /^haven:menu:([1-9])$/.exec(
+    typeof callbackData === "string" ? callbackData.trim() : "",
+  );
+  const number = callbackMatch?.[1]
+    || (menuActive && typeof message === "string" && /^[1-9]$/.test(message.trim())
+      ? message.trim()
+      : null);
+  return telegramMainMenuOptions.find((option) => option.number === number) || null;
+}
+
 function clearTelegramBookingState(state) {
   return {
     ...state,
@@ -113,6 +160,7 @@ function clearTelegramBookingState(state) {
     verificationCandidateLeadIds: [],
     verificationCandidates: [],
     pendingAfterVerification: null,
+    pendingAfterVerificationArguments: null,
     verifiedMobile: null,
     bookingDraft: null,
     bookingPropertyChoices: [],
@@ -162,6 +210,12 @@ export async function handleTelegramGlobalIntent({
       state: clearedState,
       database,
     });
+  }
+  if (intent === "update_booking") {
+    return {
+      reply: "What would you like to update? Reply “site visit date/time” to reschedule, or “email” to update the registered email.",
+      state: stateWithAction(clearedState, "select_booking_update"),
+    };
   }
   if (intent === "site_visit_info") {
     return handleTelegramBookingCommand({
@@ -730,6 +784,38 @@ async function finishTelegramCustomerVerification({
       replyMarkup: { remove_keyboard: true },
     };
   }
+  if (["site_visit_reschedule", "site_visit_cancel"].includes(state.pendingAfterVerification)) {
+    const command = state.pendingAfterVerification === "site_visit_reschedule"
+      ? "/reschedule"
+      : "/cancel";
+    const nextState = stateWithAction(state, null, {
+      customerName: lead.customer_name,
+      leadId: lead.id,
+      verifiedLeadId: lead.id,
+      verifiedUntil,
+      verificationMethod: "full_mobile_number",
+      verificationCandidateLeadIds: [],
+      verificationCandidates: [],
+      verificationAttempts: 0,
+      verificationLockedUntil: null,
+      verificationOnly: false,
+      pendingAfterVerification: null,
+      pendingAfterVerificationArguments: null,
+      verifiedMobile: null,
+    });
+    const result = await handleTelegramBookingCommand({
+      command,
+      argumentsText: state.pendingAfterVerificationArguments || "",
+      chatId,
+      state: nextState,
+      database,
+    });
+    return {
+      ...result,
+      customer: { name: lead.customer_name },
+      identityMetadata: verifiedIdentityMetadata,
+    };
+  }
   const records = await listTelegramCustomerRecords(lead.id, { database });
   const nextState = stateWithAction(state, null, {
     customerName: lead.customer_name,
@@ -1037,6 +1123,31 @@ export async function advanceTelegramPendingAction({
     return {
       state: stateWithAction(state, null, { pendingCustomerFeedbackKey: null }),
       reply: "Thank you. Your feedback has been shared with the ShinecoreX team.",
+    };
+  }
+
+  if (action === "select_booking_update") {
+    if (/\b(?:email|email address)\b/i.test(text)) {
+      return handleTelegramGlobalIntent({
+        intent: "update_email",
+        chatId,
+        conversationId,
+        state,
+        database,
+      });
+    }
+    if (/\b(?:site visit|visit|date|time|reschedule)\b/i.test(text)) {
+      return handleTelegramGlobalIntent({
+        intent: "change_visit",
+        chatId,
+        conversationId,
+        state,
+        database,
+      });
+    }
+    return {
+      state,
+      reply: "Please choose “site visit date/time” or “email”.",
     };
   }
 
@@ -1735,7 +1846,7 @@ export async function handleTelegramBookingCommand({
   const name = command.toLowerCase();
   const args = argumentsText.trim();
   if (name === "/booking") return startTelegramBookingLookup(state);
-  const recordViewingCommand = ["/bookings", "/mybookings", "/myvisits", "/visit"].includes(name);
+  const recordViewingCommand = ["/bookings", "/mybookings", "/myvisits", "/visit", "/visits"].includes(name);
   const visitChangeCommand = name === "/reschedule" || (name === "/cancel" && Boolean(args));
   if ((recordViewingCommand || visitChangeCommand) && !isTelegramCustomerVerificationActive(state)) {
     const lockedUntil = Date.parse(state.verificationLockedUntil || "");
@@ -1757,6 +1868,10 @@ export async function handleTelegramBookingCommand({
         bookingDraft: null,
         selectedPropertyId: null,
         selectedVisitId: null,
+        pendingAfterVerification: name === "/reschedule"
+          ? "site_visit_reschedule"
+          : "site_visit_cancel",
+        pendingAfterVerificationArguments: name === "/cancel" ? args || "visit" : "",
       }),
     };
   }

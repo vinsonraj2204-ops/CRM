@@ -101,10 +101,13 @@ import {
   advanceTelegramPendingAction,
   handleTelegramGlobalIntent,
   handleTelegramBookingCommand,
+  getTelegramMainMenuReplyMarkup,
   isTelegramCustomerVerificationActive,
   parseTelegramGlobalIntent,
+  parseTelegramMenuSelection,
   parseTelegramYesNo,
   startTelegramBookingForProperty,
+  telegramMainMenuWelcome,
 } from "../services/telegramConversationService.js";
 import {
   advanceTelegramBookingLookup,
@@ -252,15 +255,6 @@ export async function getCommunications(request, response) {
     success: true,
     data: { conversations: await listCommunicationConversations(request.query) },
   });
-  if (channel === "telegram") {
-    console.info("[TELEGRAM] HAVEN AI response generated.", {
-      updateId: externalUpdateId,
-      chatId: maskTelegramChatId(externalId),
-      control: agent.control || "unknown",
-      messageId: typeof agent.message_id === "string" ? agent.message_id : null,
-      messageLength: typeof agent.message === "string" ? agent.message.length : 0,
-    });
-  }
 }
 
 export async function getCommunicationMessagesRoute(request, response) {
@@ -911,6 +905,15 @@ async function processInbound({
     customer_phone: customer.phone || null,
     ...(telegramCallbackData ? { callback_data: telegramCallbackData } : {}),
   });
+  if (channel === "telegram") {
+    console.info("[TELEGRAM] HAVEN AI response generated.", {
+      updateId: externalUpdateId,
+      chatId: maskTelegramChatId(externalId),
+      control: agent.control || "unknown",
+      messageId: typeof agent.message_id === "string" ? agent.message_id : null,
+      messageLength: typeof agent.message === "string" ? agent.message.length : 0,
+    });
+  }
   if (agent.control === "ai" && !agent.message) {
     console.error("[AI AGENT] Returned an empty reply while AI mode is active.", {
       errorCode: "AI_AGENT_RESPONSE_EMPTY",
@@ -1473,13 +1476,22 @@ export async function postTelegramWebhook(request, response) {
     respondWebhookIfPending(response, 200, { success: true, data: result });
   }
   try {
-    let parsedCommand = startCommand.isStart ? parseTelegramCommand(text) : null;
+    let parsedCommand = parseTelegramCommand(rawText);
     const storedRequirements = await getTelegramSearchState(chatId) || {};
     storedRequirementsForFailure = storedRequirements;
     telegramRequirements = storedRequirements;
     const storedTelegramState = migrateLegacyTelegramState(
       storedRequirements.telegram_search_state || {},
     );
+    const menuSelection = parseTelegramMenuSelection({
+      callbackData,
+      message: rawText,
+      menuActive: storedTelegramState.pendingAction === "telegram_main_menu",
+    });
+    if (menuSelection) {
+      text = menuSelection.label;
+      telegramCommandInbound.message = menuSelection.label;
+    }
     const interruptedBookingLookup = !callbackQuery
       && !parsedCommand
       && shouldInterruptTelegramBookingLookup(text, storedTelegramState.pendingAction);
@@ -1509,10 +1521,6 @@ export async function postTelegramWebhook(request, response) {
         previousStep: "booking_lookup",
         messageIntent: classifyTelegramMessage(text).intent,
       });
-    }
-    if (storedTelegramState.pendingAction === "telegram_main_menu") {
-      storedTelegramState.pendingAction = null;
-      storedTelegramState.pendingActionRetries = 0;
     }
     if (
       !interruptedBookingLookup
@@ -1595,13 +1603,26 @@ export async function postTelegramWebhook(request, response) {
           originalRequirements: storedRequirements,
           replyMarkup: cancelled.replyMarkup,
         });
-      } else if (parsedCommand.arguments) {
-        const commandResult = await handleTelegramBookingCommand({
-          command: parsedCommand.name,
-          argumentsText: parsedCommand.arguments,
-          chatId,
-          state: storedTelegramState,
-        });
+      } else if (
+        parsedCommand.arguments
+        || !storedTelegramState.pendingAction
+        || storedTelegramState.pendingAction === "telegram_main_menu"
+      ) {
+        const cancelVisit = async () => {
+          if (!isPrivateTelegramChat) {
+            return {
+              reply: "For privacy, site-visit cancellation is available only in a private chat with the HAVEN bot.",
+              state: storedTelegramState,
+            };
+          }
+          return handleTelegramBookingCommand({
+            command: "/cancel",
+            argumentsText: parsedCommand.arguments || "visit",
+            chatId,
+            state: storedTelegramState,
+          });
+        };
+        const commandResult = await cancelVisit();
         telegramStateForFailure = commandResult.state;
         currentTelegramStep = commandResult.state.pendingAction || "cancel_visit";
         await completeTelegramConversationReply({
@@ -1631,7 +1652,59 @@ export async function postTelegramWebhook(request, response) {
       return;
     }
 
-    const globalIntent = parseTelegramGlobalIntent(text, { isCallback: Boolean(callbackQuery) });
+    if (parsedCommand?.name === "/menu") {
+      const menuState = {
+        ...storedTelegramState,
+        pendingAction: "telegram_main_menu",
+        pendingActionRetries: 0,
+        updated_at: new Date().toISOString(),
+      };
+      telegramStateForFailure = menuState;
+      telegramRequirements = {
+        ...storedRequirements,
+        telegram_search_state: menuState,
+      };
+      await completeTelegramConversationReply({
+        reply: "Choose a HAVEN option below.",
+        state: menuState,
+        originalRequirements: storedRequirements,
+        replyMarkup: getTelegramMainMenuReplyMarkup(),
+      });
+      return;
+    }
+    if (
+      storedTelegramState.pendingAction === "telegram_main_menu"
+      && !menuSelection
+      && !callbackQuery
+      && !parsedCommand
+      && /^\d+$/.test(rawText.trim())
+    ) {
+      await completeTelegramConversationReply({
+        reply: "Please choose a number from 1 to 9 or tap one of the HAVEN options.",
+        state: storedTelegramState,
+        originalRequirements: storedRequirements,
+        replyMarkup: getTelegramMainMenuReplyMarkup(),
+      });
+      return;
+    }
+    if (
+      storedTelegramState.pendingAction === "telegram_main_menu"
+      && !menuSelection
+      && !callbackQuery
+      && !parsedCommand
+    ) {
+      storedTelegramState.pendingAction = null;
+      storedTelegramState.pendingActionRetries = 0;
+      storedRequirements.telegram_search_state = storedTelegramState;
+    }
+
+    const commandIntent = {
+      "/recommend": "property_recommendations",
+      "/update": "update_booking",
+    }[parsedCommand?.name];
+    const globalIntent = menuSelection?.intent
+      || commandIntent
+      || parseTelegramGlobalIntent(text);
     if (globalIntent) {
       if (
         !isPrivateTelegramChat
@@ -1776,10 +1849,11 @@ export async function postTelegramWebhook(request, response) {
       return;
     }
 
-    if (parsedCommand && ["/book", "/booking", "/bookings", "/mybookings", "/visit", "/myvisits", "/reschedule"].includes(parsedCommand.name)) {
+    if (parsedCommand && ["/book", "/booking", "/bookings", "/mybookings", "/visit", "/visits", "/myvisits", "/reschedule", "/update"].includes(parsedCommand.name)) {
+      const command = parsedCommand.name === "/update" ? "/reschedule" : parsedCommand.name;
       const reply = isPrivateTelegramChat
         ? await handleTelegramBookingCommand({
-            command: parsedCommand.name,
+            command,
             argumentsText: parsedCommand.arguments,
             chatId,
             state: storedTelegramState,
@@ -1842,6 +1916,7 @@ export async function postTelegramWebhook(request, response) {
     }
 
     const employeeCommandNames = new Set([
+      "/help",
       "/employee",
       "/myconversations",
       "/takeover",
@@ -1863,6 +1938,25 @@ export async function postTelegramWebhook(request, response) {
     if (linkedEmployee || isTelegramEmployeeLinkCodeCommand(rawParsedCommand, linkedEmployee, isPrivateChat)) {
       parsedCommand = rawParsedCommand;
     }
+    if (parsedCommand?.name === "/human" && !linkedEmployee) {
+      const handoff = await handleTelegramGlobalIntent({
+        intent: "human_assistant",
+        chatId,
+        conversationId,
+        state: storedTelegramState,
+      });
+      if (handoff) {
+        telegramStateForFailure = handoff.state;
+        currentTelegramStep = handoff.state.pendingAction || "global_human_assistant";
+        await completeTelegramConversationReply({
+          reply: handoff.reply,
+          state: handoff.state,
+          originalRequirements: storedRequirements,
+          afterPersist: handoff.afterPersist,
+        });
+        return;
+      }
+    }
     const employeeLinkCodeCommand = isTelegramEmployeeLinkCodeCommand(
       parsedCommand,
       linkedEmployee,
@@ -1883,14 +1977,29 @@ export async function postTelegramWebhook(request, response) {
       });
       return;
     }
+    if (parsedCommand?.name === "/help" && !linkedEmployee) {
+      const menuState = {
+        ...storedTelegramState,
+        pendingAction: "telegram_main_menu",
+        pendingActionRetries: 0,
+        updated_at: new Date().toISOString(),
+      };
+      await completeTelegramConversationReply({
+        reply: "I can help with bookings, site visits, property search, recommendations, or a team member.",
+        state: menuState,
+        originalRequirements: storedRequirements,
+        replyMarkup: getTelegramMainMenuReplyMarkup(),
+      });
+      return;
+    }
     if (
       parsedCommand
       && (
-        employeeCommandNames.has(parsedCommand.name)
-        || parsedCommand.name === "/followups"
-        || (linkedEmployee && parsedCommand.name === "/followup")
+        (linkedEmployee && (
+          employeeCommandNames.has(parsedCommand.name)
+          || parsedCommand.name === "/followup"
+        ))
         || ["/link", "/unlink"].includes(parsedCommand.name)
-        || parsedCommand.name === "/visits"
       )
     ) {
       let employeeReply;
@@ -2004,7 +2113,16 @@ export async function postTelegramWebhook(request, response) {
       && String(incoming.chat.id) === String(from.id);
     const isBookingLookupStart = startCommand.token === "booking_lookup";
     let telegramStartReply;
+    let startReplyMarkup;
     let linkResult = null;
+    if (startCommand.isStart && !startCommand.token) {
+      telegramStartReply = telegramMainMenuWelcome;
+      startReplyMarkup = getTelegramMainMenuReplyMarkup();
+      storedTelegramState.pendingAction = "telegram_main_menu";
+      storedTelegramState.pendingActionRetries = 0;
+      storedTelegramState.updated_at = new Date().toISOString();
+      storedRequirements.telegram_search_state = storedTelegramState;
+    }
     if (startCommand.token && canLinkCustomerAccount && !isBookingLookupStart) {
       linkResult = await redeemTelegramCustomerLink({
         token: startCommand.token,
@@ -2036,7 +2154,10 @@ export async function postTelegramWebhook(request, response) {
     const isPropertySearch = messageIntent.intent === "property_search" && !isPropertyLookupCommand;
     const isDirectNaturalIntent = !parsedCommand
       && ["greeting", "other", "property_search"].includes(messageIntent.intent);
-    const shouldResolveSearchState = isBookingLookupStart;
+    const shouldResolveSearchState = isBookingLookupStart
+      || isPropertySearch
+      || isResetRequest
+      || messageIntent.intent === "greeting";
     let resolvedSearch = null;
     let directReply;
     let telegramReplyFactory;
@@ -2235,7 +2356,7 @@ export async function postTelegramWebhook(request, response) {
       messageMetadata: attachmentMetadata.length ? { attachments: attachmentMetadata } : undefined,
       telegramStartReply,
       telegramCommandReply: telegramStartReply ? undefined : directReply || commandReply || undefined,
-      telegramReplyMarkup: startCommand.isStart ? { remove_keyboard: true } : undefined,
+      telegramReplyMarkup: startReplyMarkup,
       telegramReplyFactory,
       allowCommandInHumanMode: false,
       onReplySent: markReplySent,

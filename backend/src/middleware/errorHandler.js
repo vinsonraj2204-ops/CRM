@@ -26,7 +26,10 @@ function serverError(response, request, status, code, message) {
   });
 }
 
-export function errorHandler(error, request, response, _next) {
+export function errorHandler(error, request, response, next) {
+  if (response.headersSent) {
+    return next(error);
+  }
   if (error?.type === "entity.parse.failed") {
     return response.status(400).json({
       success: false,

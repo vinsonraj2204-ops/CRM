@@ -5,6 +5,7 @@ const { errorHandler } = await import("../src/middleware/errorHandler.js");
 
 function responseRecorder() {
   return {
+    headersSent: false,
     statusCode: null,
     body: null,
     status(code) {
@@ -47,6 +48,26 @@ test("schema errors return a migration hint and log safe request-correlated diag
   } finally {
     console.error = originalError;
   }
+});
+
+test("errors after a response was sent are delegated without writing another response", () => {
+  const response = responseRecorder();
+  response.headersSent = true;
+  const request = {
+    id: "request-test-44",
+    method: "POST",
+    route: { path: "/webhooks/telegram" },
+  };
+  const error = new Error("late webhook failure");
+  let delegatedError = null;
+
+  errorHandler(error, request, response, (receivedError) => {
+    delegatedError = receivedError;
+  });
+
+  assert.equal(delegatedError, error);
+  assert.equal(response.statusCode, null);
+  assert.equal(response.body, null);
 });
 
 test("unexpected errors return a reference without exposing the internal error message", () => {

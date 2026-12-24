@@ -4,7 +4,20 @@ import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
 
 const API_BASE = "https://api.telegram.org";
-export const telegramBotCommands = [];
+export const telegramBotCommands = [
+  { command: "start", description: "Open HAVEN Property Assistant" },
+  { command: "menu", description: "Show the HAVEN options" },
+  { command: "help", description: "Get help using HAVEN" },
+  { command: "bookings", description: "View your booking details" },
+  { command: "book", description: "Start a property booking" },
+  { command: "update", description: "Update an existing booking" },
+  { command: "visits", description: "View your site visits" },
+  { command: "properties", description: "Search available properties" },
+  { command: "recommend", description: "Get property recommendations" },
+  { command: "reschedule", description: "Reschedule a site visit" },
+  { command: "cancel", description: "Cancel a site visit" },
+  { command: "human", description: "Request a human assistant" },
+];
 
 export function maskTelegramChatId(chatId) {
   const value = String(chatId ?? "");

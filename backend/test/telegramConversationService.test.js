@@ -12,12 +12,16 @@ const {
   formatTelegramSiteVisits,
   handleTelegramGlobalIntent,
   handleTelegramBookingCommand,
+  getTelegramMainMenuReplyMarkup,
   isTelegramCustomerVerificationActive,
   listTelegramSiteVisits,
+  parseTelegramMenuSelection,
   parseTelegramGlobalIntent,
   parseTelegramYesNo,
   parseTelegramVisitDate,
   parseTelegramVisitTime,
+  telegramMainMenuOptions,
+  telegramMainMenuWelcome,
   telegramLocalDateTimeToIso,
 } = await import("../src/services/telegramConversationService.js");
 const {
@@ -63,7 +67,27 @@ test("Telegram consent and Chennai date/time parsing handle English and Tamil re
   assert.equal(normalizeTelegramMobileE164("12345"), null);
 });
 
-test("Telegram menu is removed while natural booking lookup remains identity-verified", async () => {
+test("Telegram main menu maps callback and numbered choices to the same workflows", async () => {
+  const markup = getTelegramMainMenuReplyMarkup();
+  assert.equal(markup.inline_keyboard.flat().length, 9);
+  assert.equal(markup.inline_keyboard[0][0].callback_data, "haven:menu:1");
+  assert.equal(markup.inline_keyboard.flat().at(-1).callback_data, "haven:menu:9");
+  assert.equal(telegramMainMenuOptions.length, 9);
+  assert.match(telegramMainMenuWelcome, /Welcome to HAVEN Property Assistant/);
+  for (const option of telegramMainMenuOptions) {
+    assert.equal(parseTelegramMenuSelection({
+      callbackData: `haven:menu:${option.number}`,
+    })?.intent, option.intent);
+    assert.equal(parseTelegramMenuSelection({
+      message: option.number,
+      menuActive: true,
+    })?.intent, option.intent);
+  }
+  assert.equal(parseTelegramMenuSelection({ message: "1", menuActive: false }), null);
+  assert.equal(parseTelegramMenuSelection({ callbackData: "other:1" }), null);
+});
+
+test("Telegram booking lookup remains identity-verified", async () => {
   assert.equal(parseTelegramGlobalIntent("/menu"), null);
   assert.equal(parseTelegramGlobalIntent("show menu"), null);
   assert.equal(await handleTelegramGlobalIntent({
@@ -84,7 +108,7 @@ test("natural-language menu intents route to the existing Telegram workflows", a
   const expectedIntents = new Map([
     ["Show my booking", "my_bookings"],
     ["New Property Booking", "new_booking"],
-    ["Update Existing Booking", "change_visit"],
+    ["Update Existing Booking", "update_booking"],
     ["Site Visit Information", "site_visit_info"],
     ["Search Properties", "search_properties"],
     ["AI Property Recommendations", "property_recommendations"],
@@ -107,6 +131,7 @@ test("natural-language menu intents route to the existing Telegram workflows", a
     chatId,
     state: {},
   });
+
   assert.equal(bookings.state.pendingAction, "booking_lookup_name");
   assert.match(bookings.reply, /registered full name/);
 
@@ -117,6 +142,35 @@ test("natural-language menu intents route to the existing Telegram workflows", a
   });
   assert.equal(search.state.pendingAction, null);
   assert.match(search.reply, /CRM inventory/);
+});
+
+test("Update Existing Booking routes email and visit changes through customer verification", async () => {
+  const update = await handleTelegramGlobalIntent({
+    intent: "update_booking",
+    chatId,
+    state: {},
+  });
+  assert.equal(update.state.pendingAction, "select_booking_update");
+
+  const email = await advanceTelegramPendingAction({
+    chatId,
+    conversationId,
+    message: "email",
+    state: update.state,
+    now: fixedNow,
+  });
+  assert.equal(email.state.pendingAction, "ask_name");
+  assert.equal(email.state.pendingAfterVerification, "email_update");
+
+  const visit = await advanceTelegramPendingAction({
+    chatId,
+    conversationId,
+    message: "site visit date/time",
+    state: update.state,
+    now: fixedNow,
+  });
+  assert.equal(visit.state.pendingAction, "ask_name");
+  assert.equal(visit.state.pendingAfterVerification, "site_visit_reschedule");
 });
 
 test("customer feedback is recorded as a CRM activity without exposing contact data", async () => {

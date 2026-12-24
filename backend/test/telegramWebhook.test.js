@@ -172,7 +172,8 @@ test("Telegram employee command aliases and link codes route to the employee han
   assert.equal(isTelegramEmployeeLinkCodeCommand(parseTelegramCommand("/link"), null, true), false);
 
   for (const command of [
-    "/start", "/stop", "/help", "/menu", "/properties", "/property", "/book", "/booking", "/bookings", "/visit",
+    "/start", "/stop", "/help", "/menu", "/properties", "/property", "/book", "/booking", "/bookings", "/update", "/visit",
+    "/recommend", "/human",
     "/myvisits", "/visits", "/reschedule", "/cancel", "/human", "/link", "/leads",
     "/followup", "/myprofile", "/unlink", "/myconversation", "/takeover", "/returnai",
     "/mytask",
