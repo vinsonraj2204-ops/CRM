@@ -10,6 +10,7 @@ import {
   dispatchAllPendingTelegramTeamSiteVisitNotifications,
 } from "./services/telegramBookingService.js";
 import { dispatchPendingTelegramHandoffUpdates } from "./services/communicationService.js";
+import { dispatchPendingCallbackAssignmentEmails } from "./services/callbackAssignmentService.js";
 import { retryGmailInboxSync } from "./services/gmailInboxService.js";
 import { setNotificationSocketServer } from "./services/notificationSocket.js";
 import { telegramWebhookSupervisor } from "./services/telegramWebhookStartupService.js";
@@ -97,6 +98,26 @@ const telegramHandoffUpdates = setInterval(() => {
 }, 30_000);
 telegramHandoffUpdates.unref();
 void retryPendingTelegramHandoffUpdates();
+
+let dispatchingCallbackAssignmentEmails = false;
+async function retryPendingCallbackAssignmentEmails() {
+  if (dispatchingCallbackAssignmentEmails) return;
+  dispatchingCallbackAssignmentEmails = true;
+  try {
+    await dispatchPendingCallbackAssignmentEmails();
+  } catch (error) {
+    console.error("Pending HAVEN callback assignment emails could not be dispatched.", {
+      errorCode: error?.code || error?.name || "EMAIL_DELIVERY_FAILED",
+    });
+  } finally {
+    dispatchingCallbackAssignmentEmails = false;
+  }
+}
+const callbackAssignmentEmailRetry = setInterval(() => {
+  void retryPendingCallbackAssignmentEmails();
+}, 30_000);
+callbackAssignmentEmailRetry.unref();
+void retryPendingCallbackAssignmentEmails();
 
 let synchronizingGmailInbox = false;
 async function retryGmailInbox() {

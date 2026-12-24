@@ -4471,6 +4471,7 @@ function SiteVisitNotificationCard({
   const [error, setError] = useState("");
   const isAssistance = item.kind === "customer_assistance";
   const isCustomerMessage = item.kind === "customer_message";
+  const isCallbackRequest = item.kind === "callback_request";
   const channelLabel = item.kind === "site_visit" && item.visit_source === "AI Agent"
     ? "AI Agent"
     : item.channel === "telegram"
@@ -4507,7 +4508,7 @@ function SiteVisitNotificationCard({
     <header className="site-visit-notification-head">
       <div className="site-visit-notification-brand">X</div>
       <div>
-        <b>{isAssistance ? "NEW TEAM CHAT REQUEST" : isCustomerMessage ? "NEW CUSTOMER MESSAGE" : "NEW SITE VISIT BOOKING"}</b>
+        <b>{isCallbackRequest ? "HAVEN PHONE CALLBACK REQUEST" : isAssistance ? "NEW TEAM CHAT REQUEST" : isCustomerMessage ? "NEW CUSTOMER MESSAGE" : "NEW SITE VISIT BOOKING"}</b>
         <span>{notificationTimeInKolkata(item.created_at)} IST · {channelLabel}</span>
       </div>
       {onDismiss && <button type="button" className="site-visit-dismiss" aria-label="Dismiss notification" onClick={() => void runAction(() => onDismiss(item))}><Icon name="close"/></button>}
@@ -4530,9 +4531,13 @@ function SiteVisitNotificationCard({
         <span><Icon name="calendar"/>Booking date: {notificationDateInKolkata(item.starts_at)}</span>
         <span><Icon name="clock"/>Preferred visit time: {notificationVisitTimeInKolkata(item.starts_at)} IST</span>
       </>}
-      {isCustomerMessage && item.body && <p><strong>Last message</strong>{item.body}</p>}
+      {(isCustomerMessage || isCallbackRequest) && item.body && <p><strong>{isCallbackRequest ? "Callback request" : "Last message"}</strong>{item.body}</p>}
       {item.additional_question && <p><strong>Customer's question</strong>{item.additional_question}</p>}
       {item.response_deadline_at && <NotificationCountdown notification={item}/>}
+      {isCallbackRequest && <>
+        <span className="response-status-label">Employee email submission: {item.employee_email_status || (item.assigned_to ? "waiting for callback time" : "pending assignment")}</span>
+        <span className="response-status-label">Customer email submission: {item.customer_email_status || (!item.email ? "waiting for customer email" : "waiting for callback time")}</span>
+      </>}
       <span className="response-status-label">Notification status: {item.notification_state}</span>
       {item.response_status && <span className="response-status-label">Response status: {item.response_status}</span>}
       <small>Request received {notificationTimeInKolkata(item.created_at)} IST</small>
@@ -4542,7 +4547,7 @@ function SiteVisitNotificationCard({
       <button type="button" onClick={() => void runAction(() => onViewDetails(item))}>View details</button>
       {item.conversation_id && <button type="button" onClick={() => void runAction(() => onOpenConversation(item.conversation_id!, item.channel, item.id))}>Open conversation</button>}
       {item.conversation_id && <button type="button" onClick={() => void runAction(() => onAssign(item))}>{otherOwner ? "Reassign employee" : "Assign employee"}</button>}
-      {item.conversation_id && !otherOwner && <button type="button" className="takeover" disabled={busy} onClick={() => void takeOver()}>
+      {item.conversation_id && !otherOwner && !isCallbackRequest && <button type="button" className="takeover" disabled={busy} onClick={() => void takeOver()}>
         {busy ? "Taking over…" : "Take over"}
       </button>}
       {!item.acknowledged_at && <button type="button" onClick={() => void runAction(() => onAcknowledge(item.id))}>Mark handled</button>}
@@ -4719,7 +4724,7 @@ function NotificationDetailsDialog({
       style={{ width: "min(480px, calc(100vw - 32px))", maxWidth: 480, maxHeight: "80vh", overflowY: "auto", overflowX: "hidden", boxSizing: "border-box" }}
     >
       <header>
-        <div><span className="eyebrow">{channel.toUpperCase()} · {item.kind === "customer_assistance" ? "CUSTOMER HANDOFF" : item.kind === "site_visit" ? "SITE VISIT BOOKING" : "CUSTOMER MESSAGE"}</span><h2 id="notification-details-title">{item.customer_name || "Customer"}</h2></div>
+        <div><span className="eyebrow">{channel.toUpperCase()} · {item.kind === "callback_request" ? "PHONE CALLBACK" : item.kind === "customer_assistance" ? "CUSTOMER HANDOFF" : item.kind === "site_visit" ? "SITE VISIT BOOKING" : "CUSTOMER MESSAGE"}</span><h2 id="notification-details-title">{item.customer_name || "Customer"}</h2></div>
         <button type="button" onClick={onClose} aria-label="Close details"><Icon name="close"/></button>
       </header>
       {item.property_image && <img
@@ -4886,7 +4891,7 @@ function Notifications({
         {!loading && visible.length === 0 && !error && (
           <div className="communication-state">{unreadOnly ? "No unread notifications." : "No notifications yet."}</div>
         )}
-        {visible.map((item) => item.kind === "site_visit" || item.kind === "customer_assistance" || item.kind === "customer_message"
+        {visible.map((item) => item.kind === "site_visit" || item.kind === "customer_assistance" || item.kind === "customer_message" || item.kind === "callback_request"
           ? <SiteVisitNotificationCard
               key={item.id}
               item={item}
@@ -5636,6 +5641,15 @@ function App() {
   }, []);
   useEffect(() => {
     if (!user) return;
+    const conversationId = new URLSearchParams(window.location.search).get("conversation_id");
+    if (!conversationId) return;
+    setConversationTarget(conversationId);
+    setConversationTargetChannel(null);
+    setPage("Communication");
+    window.history.replaceState({}, "", window.location.pathname);
+  }, [user]);
+  useEffect(() => {
+    if (!user) return;
     listProperties().then((result) => setPropertyOptions(result.properties)).catch(() => setPropertyOptions([]));
   }, [user, reloadKey]);
   useEffect(() => {
@@ -5687,7 +5701,7 @@ function App() {
           result.pending_count,
         );
         const toastItems = result.notifications.filter((item) => (
-          item.kind === "customer_assistance" || item.kind === "site_visit" || item.kind === "customer_message"
+          item.kind === "customer_assistance" || item.kind === "site_visit" || item.kind === "customer_message" || item.kind === "callback_request"
         ));
         const toastById = new Map(toastItems.map((item) => [item.id, item]));
         if (!notificationPollInitializedRef.current) {
@@ -5719,7 +5733,7 @@ function App() {
             ));
           const newAlerts = newItems.filter((item) => (
             !item.viewed_at
-            && (item.kind === "customer_assistance" || item.kind === "site_visit" || item.kind === "customer_message")
+            && (item.kind === "customer_assistance" || item.kind === "site_visit" || item.kind === "customer_message" || item.kind === "callback_request")
           ));
           const nextToast = newAlerts.find((item) => !dismissedNotificationIdsRef.current.has(item.id));
           if (nextToast) setActiveToast(nextToast);

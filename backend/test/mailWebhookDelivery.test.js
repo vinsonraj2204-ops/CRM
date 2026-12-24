@@ -67,9 +67,11 @@ test("mail webhook sends the required JSON, follows redirects, and preserves sen
     assert.deepEqual(JSON.parse(requestOptions.body), {
       secret: webhookSecret,
       to: "customer@example.com",
+      from: "sender@example.com",
       subject: "Booking received",
       text: "Your booking is saved.",
       html: "<p>Your booking is saved.</p>",
+      idempotency_key: "booking-123",
     });
     assert.deepEqual(result, {
       accepted: ["customer@example.com"],

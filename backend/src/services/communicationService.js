@@ -4,6 +4,7 @@ import { HttpError } from "../errors.js";
 import { recordActivity } from "./activityService.js";
 import { stableConversationId } from "./conversationIdentity.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
+import { queueCallbackAssignmentEmails } from "./callbackAssignmentService.js";
 import { sendChannelMessage } from "./channelService.js";
 
 function attachTelegramIdentity(conversations, identities) {
@@ -591,7 +592,7 @@ export async function listNotifications({ unread = false, pending = false, limit
   await pool.query(
     `UPDATE notifications
      SET response_status = 'Overdue'
-     WHERE kind = 'customer_assistance'
+     WHERE kind IN ('customer_assistance', 'callback_request')
        AND response_status IN ('Pending', 'Assigned')
        AND first_response_at IS NULL
        AND acknowledged_at IS NULL
@@ -602,10 +603,17 @@ export async function listNotifications({ unread = false, pending = false, limit
   if (pending) conditions.push("n.acknowledged_at IS NULL AND n.response_status IS DISTINCT FROM 'Resolved' AND (n.site_visit_id IS NULL OR v.status NOT IN ('Completed', 'Cancelled'))");
   const result = await pool.query(
     `SELECT n.id::text, n.kind, n.channel, n.title, n.body, n.lead_id, n.conversation_id,
-            n.site_visit_id, n.reservation_id, n.created_at, n.read_at, n.viewed_at,
+            n.site_visit_id, n.reservation_id, n.callback_request_id,
+            n.created_at, n.read_at, n.viewed_at,
             n.acknowledged_at,
             n.additional_question, n.response_deadline_at, n.response_status,
             n.first_response_at, n.sla_met,
+            (SELECT delivery.status FROM callback_assignment_email_deliveries delivery
+             WHERE delivery.notification_id = n.id AND delivery.recipient_type = 'employee'
+             ORDER BY delivery.id DESC LIMIT 1) AS employee_email_status,
+            (SELECT delivery.status FROM callback_assignment_email_deliveries delivery
+             WHERE delivery.notification_id = n.id AND delivery.recipient_type = 'customer'
+             ORDER BY delivery.id DESC LIMIT 1) AS customer_email_status,
             COALESCE(n.assigned_to, v.assigned_to, c.assigned_to) AS assigned_to,
             COALESCE(assigned.display_name, conversation_assigned.display_name) AS assigned_to_name,
             CASE
@@ -664,13 +672,15 @@ export async function assignNotification(
     }
     const notificationResult = await client.query(
       `SELECT n.id, n.kind, n.assigned_to, n.site_visit_id, n.conversation_id, n.response_status,
+              n.callback_request_id,
               v.assigned_to AS visit_assigned_to,
-              l.customer_name, p.name AS property_name
+              l.customer_name, l.email AS customer_email, l.phone AS customer_phone,
+              l.requirements, p.name AS property_name
        FROM notifications n
        LEFT JOIN site_visits v ON v.id = n.site_visit_id
        LEFT JOIN leads l ON l.id = COALESCE(n.lead_id, v.lead_id)
        LEFT JOIN properties p ON p.id = COALESCE(v.property_id, l.property_id)
-       WHERE n.id = $1 AND n.kind IN ('site_visit', 'customer_assistance', 'customer_message')
+       WHERE n.id = $1 AND n.kind IN ('site_visit', 'customer_assistance', 'customer_message', 'callback_request')
        FOR UPDATE OF n`,
       [notificationId],
     );
@@ -703,7 +713,7 @@ export async function assignNotification(
     }
 
     const employeeResult = await client.query(
-      "SELECT id, display_name FROM users WHERE id = $1 AND is_active = TRUE AND role IN ('admin','employee')",
+      "SELECT id, display_name, email FROM users WHERE id = $1 AND is_active = TRUE AND role IN ('admin','employee')",
       [assignedTo],
     );
     if (!employeeResult.rowCount) throw new HttpError(400, "Select an active CRM employee.", "INVALID_ASSIGNEE");
@@ -809,6 +819,45 @@ export async function assignNotification(
           actorId || null,
         ],
       );
+    }
+    if (current.kind === "callback_request" && current.callback_request_id) {
+      const requirements = current.requirements || {};
+      const callback = requirements.callback_enquiry || requirements.callback_workflow || {};
+      const preferred = callback.preferred_callback || {};
+      const callbackDate = preferred.date || requirements.preferred_callback_date;
+      const callbackTime = preferred.time || requirements.preferred_callback_time;
+      const timezone = preferred.timezone
+        || requirements.preferred_callback_timezone
+        || "Asia/Kolkata";
+      const timeText = callbackDate && callbackTime
+        ? ` at your requested callback time ${callbackDate} at ${callbackTime} (${timezone})`
+        : " once you share a convenient callback time";
+      const messageId = `crm:haven-callback:${current.id}:${assignedTo}`;
+      await client.query(
+        `INSERT INTO chat_messages (
+           conversation_id, external_id, role, sender_id, sender_name, content, delivery_status, metadata
+         ) VALUES ($1, $2, 'employee', $3, $4, $5, 'sent', $6::jsonb)
+         ON CONFLICT (external_id) DO NOTHING`,
+        [
+          current.conversation_id,
+          messageId,
+          assignedTo,
+          employeeResult.rows[0].display_name,
+          `${employeeResult.rows[0].display_name} has been assigned to assist you. They will call you${timeText}.`,
+          JSON.stringify({
+            callback_request_id: current.callback_request_id,
+            requested_callback: callbackDate && callbackTime
+              ? { date: callbackDate, time: callbackTime, timezone }
+              : null,
+            assignment_status: "assigned",
+          }),
+        ],
+      );
+      await client.query(
+        "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
+        [current.conversation_id],
+      );
+      await queueCallbackAssignmentEmails(notificationId, { database: client });
     }
     await recordActivity({
       activity_key: `notification:${notificationId}:assigned:${assignedTo}`,

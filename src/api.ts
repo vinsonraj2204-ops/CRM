@@ -600,13 +600,16 @@ export type ReportSummary = {
 
 export type CrmNotification = {
   id: string;
-  kind: "new_lead" | "new_conversation" | "site_visit" | "customer_message" | "property_reservation" | "customer_assistance";
+  kind: "new_lead" | "new_conversation" | "site_visit" | "customer_message" | "property_reservation" | "customer_assistance" | "callback_request";
   channel: ConversationChannel | null;
   title: string;
   body: string;
   lead_id: string | null;
   conversation_id: string | null;
   site_visit_id: string | null;
+  callback_request_id?: string | null;
+  employee_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
+  customer_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
   reservation_id: string | null;
   created_at: string;
   read_at: string | null;

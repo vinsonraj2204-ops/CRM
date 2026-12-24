@@ -56,7 +56,7 @@ function createSmtpTransport(smtp, createTransport) {
   });
 }
 
-async function sendEmailThroughWebhook(email, mailWebhook) {
+async function sendEmailThroughWebhook(email, mailWebhook, idempotencyKey) {
   if (!email.to) {
     throw Object.assign(new Error("Mail webhook email recipient is missing."), {
       code: "MAIL_WEBHOOK_RECIPIENT_MISSING",
@@ -69,9 +69,11 @@ async function sendEmailThroughWebhook(email, mailWebhook) {
     body: JSON.stringify({
       secret: mailWebhook.secret,
       to: email.to,
+      from: email.from || "",
       subject: email.subject || "",
       text: email.text || "",
       html: email.html || "",
+      idempotency_key: idempotencyKey || "",
     }),
     redirect: "follow",
     signal: AbortSignal.timeout(20_000),
@@ -144,7 +146,7 @@ export async function sendEmail(
   const { idempotencyKey, ...email } = message;
   if (config.mailWebhook) {
     try {
-      return await sendEmailThroughWebhook(email, config.mailWebhook);
+      return await sendEmailThroughWebhook(email, config.mailWebhook, idempotencyKey);
     } catch (error) {
       console.error("Mail webhook email delivery failed.", {
         errorCode: safeSmtpErrorCode(error),

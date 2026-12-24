@@ -56,6 +56,22 @@ if (mailWebhookConfigured) {
     throw new Error("MAIL_WEBHOOK_SECRET must be at least 32 characters.");
   }
 }
+const crmWebUrl = process.env.CRM_WEB_URL?.trim().replace(/\/+$/, "") || "";
+if (crmWebUrl) {
+  let parsedCrmWebUrl;
+  try {
+    parsedCrmWebUrl = new URL(crmWebUrl);
+  } catch {
+    throw new Error("CRM_WEB_URL must be a valid HTTPS URL.");
+  }
+  if (
+    (parsedCrmWebUrl.protocol !== "https:" && parsedCrmWebUrl.hostname !== "localhost")
+    || parsedCrmWebUrl.username
+    || parsedCrmWebUrl.password
+  ) {
+    throw new Error("CRM_WEB_URL must be an HTTPS URL without embedded credentials.");
+  }
+}
 const gmailInbox = {
   clientId: process.env.GMAIL_CLIENT_ID?.trim() || "",
   clientSecret: process.env.GMAIL_CLIENT_SECRET?.trim() || "",
@@ -108,6 +124,9 @@ export const config = Object.freeze({
     url: mailWebhookUrl,
     secret: mailWebhookSecret,
   } : null,
+  crmWebUrl,
+  havenEmailFrom: process.env.HAVEN_EMAIL_FROM?.trim()
+    || (smtpFrom ? `HAVEN Real Estate <${smtpFrom.match(/<([^>]+)>/)?.[1] || smtpFrom}>` : ""),
   gmailInbox: Object.freeze(gmailInbox),
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "",

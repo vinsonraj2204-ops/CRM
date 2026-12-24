@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
 process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-characters";
+process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-crm-integration-token-at-least-thirty-two";
+process.env.CRM_WEB_URL ||= "https://crm.example.test";
+process.env.HAVEN_EMAIL_FROM ||= "HAVEN Real Estate <haven@example.test>";
 
 const {
   acknowledgeNotification,
@@ -495,4 +498,107 @@ test("new customer messages emit the persisted notification after commit", async
     channel: "telegram",
     kind: "customer_message",
   });
+});
+
+test("retries create one CRM callback notification and suppress duplicate customer-message alerts", async () => {
+  const statements = [];
+  const insertedMessages = new Set();
+  let callbackNotificationCreated = false;
+  let syncCount = 0;
+  const client = {
+    async query(statement, values = []) {
+      statements.push(statement);
+      if (statement.includes("SELECT c.id, c.lead_id, l.customer_name")) {
+        syncCount += 1;
+        return syncCount === 1
+          ? { rowCount: 0, rows: [] }
+          : { rowCount: 1, rows: [{ id: "haven-callback-conversation", lead_id: "lead-callback", customer_name: "Maya" }] };
+      }
+      if (statement.includes("SELECT COUNT(*)::int AS total")) return { rowCount: 1, rows: [{ total: 1 }] };
+      if (statement.includes("SELECT id FROM customers")) return { rowCount: 0, rows: [] };
+      if (statement.includes("SELECT id FROM leads WHERE EXISTS")) return { rowCount: 1, rows: [{ id: "lead-callback" }] };
+      if (statement.startsWith("UPDATE leads SET")) {
+        return { rowCount: 1, rows: [{
+          id: "lead-callback",
+          customer_name: "Maya",
+          phone: "+919876543210",
+          email: "maya@example.test",
+          property_id: null,
+          source: "AI Agent",
+          status: "New",
+          budget: null,
+          requirements: {},
+          notes: "",
+        }] };
+      }
+      if (statement.includes("INSERT INTO conversations")) {
+        return { rowCount: 1, rows: [{ mode: "ai", version: 1, waiting_for_employee: false }] };
+      }
+      if (statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")) {
+        if (callbackNotificationCreated) return { rowCount: 0, rows: [] };
+        callbackNotificationCreated = true;
+        return { rowCount: 1, rows: [{ id: "callback-notification-1" }] };
+      }
+      if (statement.includes("SELECT id::text FROM notifications WHERE callback_request_id")) {
+        return { rowCount: 1, rows: [{ id: "callback-notification-1" }] };
+      }
+      if (statement.startsWith("INSERT INTO notifications")) {
+        return { rowCount: 1, rows: [{ id: "new-conversation-notification" }] };
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) {
+        const externalId = values[1];
+        if (insertedMessages.has(externalId)) return { rowCount: 0, rows: [] };
+        insertedMessages.add(externalId);
+        return { rowCount: 1, rows: [{ id: "message-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+          assert.ok(statements.includes("COMMIT"));
+        },
+      };
+    },
+  });
+  const payload = {
+    channel: "web",
+    identity: { channel: "live_chat", external_id: "haven-callback-conversation" },
+    customer: { name: "Maya", phone: "+919876543210", email: "maya@example.test" },
+    enquiry: {
+      summary: "Phone callback requested",
+      requirements: {
+        callback_requested: true,
+        callback_enquiry: { request_id: "callback-request-1", status: "SUBMITTING" },
+      },
+    },
+    messages: [{
+      id: "callback-message-1",
+      role: "customer",
+      sender_name: "Maya",
+      content: "I'm interested in a phone call",
+      occurred_at: "2026-01-01T10:00:00.000Z",
+    }],
+  };
+
+  try {
+    await syncConversation("haven-callback-conversation", payload, { database });
+    await syncConversation("haven-callback-conversation", payload, { database });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  assert.equal(statements.filter((statement) => (
+    statement.startsWith("INSERT INTO notifications") && statement.includes("callback_request")
+  )).length, 2);
+  assert.equal(callbackNotificationCreated, true);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].payload.notificationIds.includes("callback-notification-1"), true);
+  assert.equal(statements.some((statement) => statement.includes("customer_message")), false);
 });

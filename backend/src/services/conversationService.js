@@ -2,6 +2,7 @@ import { pool } from "../db/pool.js";
 import { recordActivity } from "./activityService.js";
 import { upsertLead } from "./leadService.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
+import { queueCallbackAssignmentEmails } from "./callbackAssignmentService.js";
 
 function isHumanAssistanceRequest(message) {
   const text = typeof message === "string" ? message.trim() : "";
@@ -103,6 +104,62 @@ export async function syncConversation(conversationId, payload, { database = poo
       if (notification.rows[0]?.id) createdNotifications.push(notification.rows[0].id);
     }
 
+    const callback = payload.enquiry.requirements?.callback_enquiry
+      || payload.enquiry.requirements?.callback_workflow;
+    const callbackRequestId = channel === "live_chat"
+      && payload.enquiry.requirements?.callback_requested === true
+      && typeof callback?.request_id === "string"
+      ? callback.request_id.trim()
+      : "";
+    let callbackNotificationId = null;
+    if (callbackRequestId) {
+      const callbackTime = callback.preferred_callback || {};
+      const requestedTime = callbackTime.date && callbackTime.time
+        ? ` Requested time: ${callbackTime.date} at ${callbackTime.time} (${callbackTime.timezone || "Asia/Kolkata"}).`
+        : " Requested callback time has not been provided yet.";
+      const notification = await client.query(
+        `INSERT INTO notifications (
+           kind, channel, title, body, lead_id, conversation_id,
+           additional_question, response_deadline_at, response_status, callback_request_id
+         ) VALUES (
+           'callback_request', $1, 'HAVEN phone callback request', $2, $3, $4,
+           $2, NOW() + INTERVAL '2 minutes', 'Pending', $5
+         )
+         ON CONFLICT (callback_request_id) WHERE callback_request_id IS NOT NULL DO NOTHING
+         RETURNING id::text`,
+        [
+          channel,
+          `Customer requested a phone callback.${requestedTime}`,
+          lead.id,
+          conversationId,
+          callbackRequestId,
+        ],
+      );
+      callbackNotificationId = notification.rows[0]?.id || null;
+      if (callbackNotificationId) {
+        createdNotifications.push(callbackNotificationId);
+      } else {
+        const existing = await client.query(
+          `SELECT id::text FROM notifications WHERE callback_request_id = $1`,
+          [callbackRequestId],
+        );
+        callbackNotificationId = existing.rows[0]?.id || null;
+        if (callbackNotificationId) {
+          await client.query(
+            `UPDATE notifications
+             SET body = $2, additional_question = $2, lead_id = $3, conversation_id = $4
+             WHERE id = $1`,
+            [
+              callbackNotificationId,
+              `Customer requested a phone callback.${requestedTime}`,
+              lead.id,
+              conversationId,
+            ],
+          );
+        }
+      }
+    }
+
     if (payload.customer_session_token_hash) {
       const token = await client.query(
         `INSERT INTO conversation_tokens (token_hash, conversation_id)
@@ -136,7 +193,12 @@ export async function syncConversation(conversationId, payload, { database = poo
           message.content, message.occurred_at, channel, JSON.stringify(message.metadata || {}),
         ],
       );
-      if (inserted.rowCount && message.role === "customer" && !isHumanAssistanceRequest(message.content)) {
+      if (
+        inserted.rowCount
+        && message.role === "customer"
+        && !(channel === "live_chat" && payload.enquiry.requirements?.callback_requested === true)
+        && !isHumanAssistanceRequest(message.content)
+      ) {
         const notification = await client.query(
           `INSERT INTO notifications (kind, channel, title, body, lead_id, conversation_id)
            VALUES ('customer_message', $1, $2, $3, $4, $5)
@@ -145,6 +207,9 @@ export async function syncConversation(conversationId, payload, { database = poo
         );
         if (notification.rows[0]?.id) createdNotifications.push(notification.rows[0].id);
       }
+    }
+    if (callbackNotificationId) {
+      await queueCallbackAssignmentEmails(callbackNotificationId, { database: client });
     }
     await client.query("UPDATE conversations SET updated_at = NOW() WHERE id = $1", [conversationId]);
     await client.query("COMMIT");
@@ -170,8 +235,21 @@ export async function syncConversation(conversationId, payload, { database = poo
 
 export async function getConversationControl(conversationId) {
   const result = await pool.query(
-    `SELECT control_mode AS mode, control_version AS version, waiting_for_employee
-     FROM conversations WHERE id = $1`,
+    `SELECT c.control_mode AS mode, c.control_version AS version, c.waiting_for_employee,
+            CASE WHEN callback.assigned_to IS NOT NULL THEN 'ASSIGNED' ELSE NULL END
+              AS callback_assignment_status,
+            callback_assignee.display_name AS callback_assignee_name
+     FROM conversations c
+     LEFT JOIN LATERAL (
+       SELECT notification.assigned_to
+       FROM notifications notification
+       WHERE notification.conversation_id = c.id
+         AND notification.kind = 'callback_request'
+       ORDER BY notification.id DESC
+       LIMIT 1
+     ) callback ON TRUE
+     LEFT JOIN users callback_assignee ON callback_assignee.id = callback.assigned_to
+     WHERE c.id = $1`,
     [conversationId],
   );
   return result.rows[0] || { mode: "ai", version: 1, waiting_for_employee: false };
