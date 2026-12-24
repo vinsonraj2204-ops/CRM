@@ -742,6 +742,30 @@ export async function assignNotification(
       throw new HttpError(404, "Conversation not found.", "CONVERSATION_NOT_FOUND");
     }
     const conversation = conversationResult.rows[0];
+    const openCallbackResult = await client.query(
+      `SELECT callback.id::text, callback.lead_id, callback.assigned_to,
+              callback.conversation_id, callback.callback_request_id,
+              callback.callback_confirmed_at, callback.response_status,
+              lead.requirements
+       FROM notifications callback
+       JOIN leads lead ON lead.id = callback.lead_id
+       WHERE callback.conversation_id = $1
+         AND callback.kind = 'callback_request'
+         AND callback.callback_request_id IS NOT NULL
+         AND callback.callback_confirmed_at IS NULL
+       ORDER BY callback.id DESC
+       LIMIT 1
+       FOR UPDATE OF callback`,
+      [current.conversation_id],
+    );
+    const callbackToProcess = openCallbackResult.rows[0]
+      || (current.kind === "callback_request" && current.callback_request_id
+        ? current
+        : null);
+    if (callbackToProcess?.lead_id && conversation.lead_id
+        && callbackToProcess.lead_id !== conversation.lead_id) {
+      throw new HttpError(409, "The callback notification and conversation do not link to the same CRM lead.", "CALLBACK_LEAD_LINK_MISMATCH");
+    }
     if (current.kind !== "callback_request"
         && current.lead_id && conversation.lead_id && current.lead_id !== conversation.lead_id) {
       throw new HttpError(409, "The notification and conversation do not link to the same CRM lead.", "REQUEST_LEAD_LINK_MISMATCH");
@@ -754,7 +778,7 @@ export async function assignNotification(
         throw new HttpError(409, "The callback notification and conversation do not link to the same CRM lead.", "CALLBACK_LEAD_LINK_MISMATCH");
       }
     }
-    const linkedLeadId = current.lead_id || conversation.lead_id;
+    const linkedLeadId = callbackToProcess?.lead_id || current.lead_id || conversation.lead_id;
     if (current.kind === "site_visit" && !linkedLeadId) {
       throw new HttpError(409, "The site visit has no linked CRM lead to assign.", "SITE_VISIT_LEAD_LINK_MISSING");
     }
@@ -774,7 +798,10 @@ export async function assignNotification(
     );
     if (!employeeResult.rowCount) throw new HttpError(400, "Select an active CRM employee.", "INVALID_ASSIGNEE");
 
-    const currentOwner = current.assigned_to || current.visit_assigned_to || conversation.assigned_to;
+    const currentOwner = current.assigned_to
+      || current.visit_assigned_to
+      || callbackToProcess?.assigned_to
+      || conversation.assigned_to;
     if (currentOwner && currentOwner !== assignedTo && !reassign) {
       throw new HttpError(409, "This request is already assigned. Confirm reassignment to change its owner.", "NOTIFICATION_ALREADY_ASSIGNED");
     }
@@ -810,6 +837,15 @@ export async function assignNotification(
        WHERE id = $1`,
       [current.conversation_id, assignedTo, !takeover],
     );
+    if (callbackToProcess && callbackToProcess.id !== current.id) {
+      await client.query(
+        `UPDATE notifications
+         SET assigned_to = $2,
+             response_status = CASE WHEN response_status = 'Pending' THEN 'Assigned' ELSE response_status END
+         WHERE id = $1`,
+        [callbackToProcess.id, assignedTo],
+      );
+    }
     const stateChanged = conversation.control_mode !== "human"
       || conversation.waiting_for_employee !== !takeover
       || conversation.assigned_to !== assignedTo;
@@ -900,8 +936,8 @@ export async function assignNotification(
         throw new HttpError(409, message, code);
       }
     }
-    if (current.kind === "callback_request") {
-      const requirements = current.requirements || {};
+    if (callbackToProcess) {
+      const requirements = callbackToProcess.requirements || current.requirements || {};
       const callback = requirements.callback_enquiry || requirements.callback_workflow || {};
       const preferred = callback.preferred_callback || {};
       const callbackDate = preferred.date || requirements.preferred_callback_date;
@@ -912,7 +948,7 @@ export async function assignNotification(
       const timeText = callbackDate && callbackTime
         ? `The requested callback time is ${callbackDate} at ${callbackTime} (${timezone}). This is your preference and has not yet been confirmed.`
         : "Please coordinate a convenient callback time with your assigned colleague.";
-      const messageId = `crm:haven-callback:${current.id}:${assignedTo}`;
+      const messageId = `crm:haven-callback:${callbackToProcess.id}:${assignedTo}`;
       await client.query(
         `INSERT INTO chat_messages (
            conversation_id, external_id, role, sender_id, sender_name, content, delivery_status, metadata
@@ -925,7 +961,7 @@ export async function assignNotification(
           employeeResult.rows[0].display_name,
           `Your callback request has been assigned to ${employeeResult.rows[0].display_name}. Our colleague will follow up with you about your requested callback time. ${timeText}`,
           JSON.stringify({
-            callback_request_id: current.callback_request_id,
+            callback_request_id: callbackToProcess.callback_request_id,
             requested_callback: callbackDate && callbackTime
               ? { date: callbackDate, time: callbackTime, timezone }
               : null,
@@ -937,7 +973,7 @@ export async function assignNotification(
         "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
         [current.conversation_id],
       );
-      await queueCallbackAssignmentEmails(notificationId, { database: client });
+      await queueCallbackAssignmentEmails(callbackToProcess.id, { database: client });
     }
     await recordActivity({
       activity_key: `notification:${notificationId}:assigned:${assignedTo}`,
@@ -952,9 +988,15 @@ export async function assignNotification(
       new_status: "Assigned",
     }, { database: client });
     await client.query("COMMIT");
-    emitNotificationEvent(takeover ? "notification:acknowledged" : "notification:updated", {
+    const notificationEvent = takeover ? "notification:acknowledged" : "notification:updated";
+    emitNotificationEvent(notificationEvent, {
       notificationId: String(notificationId),
     });
+    if (callbackToProcess && callbackToProcess.id !== current.id) {
+      emitNotificationEvent("notification:updated", {
+        notificationId: String(callbackToProcess.id),
+      });
+    }
     return {
       id: String(notificationId),
       conversation_id: current.conversation_id,

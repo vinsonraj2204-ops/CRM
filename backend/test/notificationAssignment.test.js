@@ -25,6 +25,7 @@ function fakeDatabase(
     leadAssignmentExists = true,
     notificationLeadId = "lead-1",
     visitLeadId = "lead-1",
+    openCallback = null,
   } = {},
 ) {
   const statements = [];
@@ -72,6 +73,11 @@ function fakeDatabase(
           }],
         };
       }
+      if (statement.includes("SELECT callback.id::text, callback.lead_id")) {
+        return openCallback
+          ? { rowCount: 1, rows: [openCallback] }
+          : { rowCount: 0, rows: [] };
+      }
       if (statement.includes("SELECT id, display_name, email FROM users")) {
         return { rowCount: 1, rows: [{ id: nextEmployeeId, display_name: "Maya Chen", email: "maya@example.com" }] };
       }
@@ -80,7 +86,7 @@ function fakeDatabase(
       }
       if (statement.includes("SELECT n.id, n.lead_id, n.assigned_to, n.conversation_id, n.callback_request_id")) {
         return { rowCount: 1, rows: [{
-          id: notificationId,
+          id: values[0],
           assigned_to: nextEmployeeId,
           conversation_id: conversationId,
           callback_request_id: "callback-request-1",
@@ -210,6 +216,86 @@ test("site visit assignment updates the linked lead owner", async () => {
     statement.includes("SELECT n.id, n.kind")
   ));
   assert.match(notificationLookup.statement, /COALESCE\(n\.lead_id, v\.lead_id\) AS lead_id/);
+});
+
+test("assigning a new-message notification also assigns and emails its open callback once", async () => {
+  const callbackNotificationId = "callback-notification-77";
+  const database = fakeDatabase(null, "Pending", "ai", "customer_message", {
+    openCallback: {
+      id: callbackNotificationId,
+      lead_id: "lead-1",
+      assigned_to: null,
+      conversation_id: conversationId,
+      callback_request_id: "callback-request-77",
+      callback_confirmed_at: null,
+      response_status: "Pending",
+      requirements: {
+        location: "Porur",
+        callback_enquiry: {
+          preferred_callback: {
+            date: "2026-12-26",
+            time: "11:00",
+            timezone: "Asia/Kolkata",
+          },
+        },
+      },
+    },
+  });
+  const options = {
+    actor: { id: currentEmployeeId, display_name: "CRM Administrator", role: "admin" },
+    actorId: currentEmployeeId,
+    database,
+  };
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+        },
+      };
+    },
+  });
+  try {
+    await assignNotification(notificationId, nextEmployeeId, options);
+    await assignNotification(notificationId, nextEmployeeId, options);
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  const callbackAssignment = database.statements.filter(({ statement, values }) => (
+    statement.startsWith("UPDATE notifications")
+    && statement.includes("SET assigned_to = $2")
+    && values[0] === callbackNotificationId
+  ));
+  assert.equal(callbackAssignment.length, 2);
+  const leadAssignments = database.statements.filter(({ statement }) => (
+    statement.startsWith("UPDATE leads") && statement.includes("SET assigned_to = $2")
+  ));
+  assert.deepEqual(leadAssignments.map(({ values }) => values), [
+    ["lead-1", nextEmployeeId],
+    ["lead-1", nextEmployeeId],
+  ]);
+  const emailQueues = database.statements.filter(({ statement, values }) => (
+    statement.includes("SELECT n.id, n.lead_id, n.assigned_to, n.conversation_id, n.callback_request_id")
+    && values[0] === callbackNotificationId
+  ));
+  assert.equal(emailQueues.length, 2);
+  const deliveryInserts = database.statements.filter(({ statement }) => (
+    statement.startsWith("INSERT INTO callback_assignment_email_deliveries")
+  ));
+  assert.equal(deliveryInserts.length, 4);
+  assert.ok(deliveryInserts.every(({ values }) => values[0] === callbackNotificationId));
+  assert.equal(new Set(deliveryInserts.map(({ values }) => values[5])).size, 2);
+  const callbackMessages = database.statements.filter(({ statement, values }) => (
+    statement.startsWith("INSERT INTO chat_messages")
+    && values[1] === `crm:haven-callback:${callbackNotificationId}:${nextEmployeeId}`
+  ));
+  assert.equal(callbackMessages.length, 2);
+  assert.ok(events.some(({ event, payload }) => (
+    event === "notification:updated"
+    && payload.notificationId === callbackNotificationId
+  )));
 });
 
 test("callback notification assignment rolls back if its exact linked lead is missing", async () => {

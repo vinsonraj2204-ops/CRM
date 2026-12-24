@@ -548,6 +548,87 @@ test("new customer messages emit the persisted notification after commit", async
   });
 });
 
+test("live-chat bot replies do not create individual customer-message notifications", async () => {
+  const statements = [];
+  const client = {
+    async query(statement) {
+      statements.push(statement);
+      if (statement.includes("SELECT c.id, c.lead_id, l.customer_name")) return { rowCount: 0, rows: [] };
+      if (statement.includes("SELECT id FROM customers")) return { rowCount: 0, rows: [] };
+      if (statement.includes("SELECT id FROM leads WHERE EXISTS")) return { rowCount: 0, rows: [] };
+      if (statement.startsWith("INSERT INTO leads")) {
+        return { rowCount: 1, rows: [{
+          id: "lead-live-chat",
+          customer_name: "Customer",
+          phone: null,
+          email: null,
+          property_id: null,
+          source: "AI Agent",
+          status: "New",
+          budget: null,
+          requirements: {},
+          notes: "",
+        }] };
+      }
+      if (statement.includes("INSERT INTO conversations")) {
+        return { rowCount: 1, rows: [{ mode: "ai", version: 1, waiting_for_employee: false }] };
+      }
+      if (statement.startsWith("INSERT INTO chat_messages")) return { rowCount: 1, rows: [{ id: "message-1" }] };
+      if (statement.startsWith("INSERT INTO notifications")) {
+        return { rowCount: 1, rows: [{ id: "new-conversation-notification" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+  const events = [];
+  setNotificationSocketServer({
+    to(room) {
+      return {
+        emit(event, payload) {
+          events.push({ room, event, payload });
+        },
+      };
+    },
+  });
+
+  try {
+    await syncConversation("live-chat-bot-conversation", {
+      channel: "web",
+      identity: { channel: "live_chat", external_id: "live-chat-bot-conversation" },
+      customer: { name: "Customer", phone: null, email: null },
+      enquiry: { summary: "Property enquiry", requirements: { universal_chat: { state: "COLLECT_NAME" } } },
+      messages: [
+        {
+          id: "bot-flow-customer-message-1",
+          role: "customer",
+          sender_name: "Customer",
+          content: "Hi",
+          occurred_at: "2026-12-24T06:25:00.000Z",
+        },
+        {
+          id: "bot-flow-customer-message-2",
+          role: "customer",
+          sender_name: "Customer",
+          content: "Sachein",
+          occurred_at: "2026-12-24T06:26:00.000Z",
+        },
+      ],
+    }, { database });
+  } finally {
+    setNotificationSocketServer(null);
+  }
+
+  assert.equal(statements.filter((statement) => (
+    statement.startsWith("INSERT INTO notifications") && statement.includes("customer_message")
+  )).length, 0);
+  assert.ok(events.length > 0);
+  assert.ok(events.every(({ payload }) => (
+    !payload.notificationIds.includes("message-notification")
+  )));
+});
+
 test("retries create one CRM callback notification and suppress duplicate customer-message alerts", async () => {
   const statements = [];
   const insertedMessages = new Set();

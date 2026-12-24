@@ -198,6 +198,7 @@ export async function syncConversation(conversationId, payload, { database = poo
         inserted.rowCount
         && message.role === "customer"
         && !(channel === "live_chat" && payload.enquiry.requirements?.callback_requested === true)
+        && !(channel === "live_chat" && conversation.rows[0].mode === "ai")
         && !isHumanAssistanceRequest(message.content)
       ) {
         const notification = await client.query(
