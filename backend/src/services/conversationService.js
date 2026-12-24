@@ -108,6 +108,7 @@ export async function syncConversation(conversationId, payload, { database = poo
       || payload.enquiry.requirements?.callback_workflow;
     const callbackRequestId = channel === "live_chat"
       && payload.enquiry.requirements?.callback_requested === true
+      && ["SUBMITTING", "RETRY_REQUIRED"].includes(callback?.status)
       && typeof callback?.request_id === "string"
       ? callback.request_id.trim()
       : "";
@@ -238,11 +239,34 @@ export async function getConversationControl(conversationId) {
     `SELECT c.control_mode AS mode, c.control_version AS version, c.waiting_for_employee,
             CASE WHEN callback.assigned_to IS NOT NULL THEN 'ASSIGNED' ELSE NULL END
               AS callback_assignment_status,
-            callback_assignee.display_name AS callback_assignee_name
+            callback.assigned_to AS callback_assignee_id,
+            callback_assignee.display_name AS callback_assignee_name,
+            callback.callback_confirmed_at,
+            callback.requested_callback_date,
+            callback.requested_callback_time,
+            callback.requested_callback_timezone
      FROM conversations c
      LEFT JOIN LATERAL (
-       SELECT notification.assigned_to
+       SELECT notification.assigned_to,
+            notification.callback_confirmed_at,
+            COALESCE(
+              lead.requirements #>> '{callback_enquiry,preferred_callback,date}',
+              lead.requirements #>> '{callback_workflow,preferred_callback,date}',
+              lead.requirements->>'preferred_callback_date'
+            ) AS requested_callback_date,
+            COALESCE(
+              lead.requirements #>> '{callback_enquiry,preferred_callback,time}',
+              lead.requirements #>> '{callback_workflow,preferred_callback,time}',
+              lead.requirements->>'preferred_callback_time'
+            ) AS requested_callback_time,
+            COALESCE(
+              lead.requirements #>> '{callback_enquiry,preferred_callback,timezone}',
+              lead.requirements #>> '{callback_workflow,preferred_callback,timezone}',
+              lead.requirements->>'preferred_callback_timezone',
+              'Asia/Kolkata'
+            ) AS requested_callback_timezone
        FROM notifications notification
+       LEFT JOIN leads lead ON lead.id = notification.lead_id
        WHERE notification.conversation_id = c.id
          AND notification.kind = 'callback_request'
        ORDER BY notification.id DESC

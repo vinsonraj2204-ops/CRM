@@ -134,6 +134,68 @@ export async function queueCallbackAssignmentEmails(notificationId, { database =
   return queued;
 }
 
+export async function queueCallbackConfirmationEmail(notificationId, { database = pool } = {}) {
+  if (!config.crmWebUrl || !config.havenEmailFrom) {
+    console.error("HAVEN callback confirmation email is not queued because delivery settings are incomplete.", {
+      notificationId: String(notificationId),
+      errorCode: !config.crmWebUrl ? "CRM_WEB_URL_NOT_CONFIGURED" : "HAVEN_EMAIL_FROM_NOT_CONFIGURED",
+    });
+    return 0;
+  }
+  const result = await database.query(
+    `SELECT n.id, n.assigned_to, n.conversation_id, n.callback_request_id,
+            n.callback_confirmed_at, l.customer_name, l.email AS customer_email,
+            l.requirements, employee.display_name AS employee_name,
+            employee.email AS employee_email
+     FROM notifications n
+     JOIN leads l ON l.id = n.lead_id
+     JOIN users employee ON employee.id = n.assigned_to
+     WHERE n.id = $1 AND n.kind = 'callback_request'
+       AND n.assigned_to IS NOT NULL AND n.callback_confirmed_at IS NOT NULL`,
+    [notificationId],
+  );
+  const confirmation = result.rows[0];
+  if (!confirmation?.customer_email) return 0;
+  const when = callbackTime(confirmation.requirements);
+  if (!when) return 0;
+
+  const whenText = `${when.date} at ${when.time} (${when.timezone})`;
+  const conversationUrl = new URL(config.crmWebUrl);
+  conversationUrl.searchParams.set("conversation_id", confirmation.conversation_id);
+  const payload = {
+    from: config.havenEmailFrom,
+    to: confirmation.customer_email,
+    subject: "HAVEN Real Estate callback time confirmed",
+    text: [
+      `Hello ${confirmation.customer_name || "there"},`,
+      "",
+      `${confirmation.employee_name} has confirmed your callback for ${whenText}.`,
+      `Contact: ${confirmation.employee_email}`,
+      `Conversation: ${conversationUrl.toString()}`,
+    ].join("\n"),
+    html: `<p>Hello ${escapeHtml(confirmation.customer_name || "there")},</p>`
+      + `<p><strong>${escapeHtml(confirmation.employee_name)}</strong> has confirmed your callback for ${escapeHtml(whenText)}.</p>`
+      + `<p>Contact: ${escapeHtml(confirmation.employee_email)}</p>`
+      + `<p><a href="${escapeHtml(conversationUrl.toString())}">Open your conversation</a></p>`,
+  };
+  const inserted = await database.query(
+    `INSERT INTO callback_assignment_email_deliveries (
+       notification_id, assigned_to, recipient_type, recipient_email,
+       payload, idempotency_key
+     ) VALUES ($1, $2, 'customer_confirmation', $3, $4::jsonb, $5)
+     ON CONFLICT (notification_id, assigned_to, recipient_type) DO NOTHING
+     RETURNING id`,
+    [
+      confirmation.id,
+      confirmation.assigned_to,
+      confirmation.customer_email,
+      JSON.stringify(payload),
+      `haven-callback:${confirmation.callback_request_id}:${confirmation.assigned_to}:customer_confirmation`,
+    ],
+  );
+  return inserted.rowCount;
+}
+
 export async function dispatchPendingCallbackAssignmentEmails({
   database = pool,
   deliver = sendEmail,

@@ -590,6 +590,19 @@ test("retries create one CRM callback notification and suppress duplicate custom
   try {
     await syncConversation("haven-callback-conversation", payload, { database });
     await syncConversation("haven-callback-conversation", payload, { database });
+    await syncConversation("haven-callback-conversation", {
+      ...payload,
+      enquiry: {
+        ...payload.enquiry,
+        requirements: {
+          ...payload.enquiry.requirements,
+          callback_enquiry: {
+            ...payload.enquiry.requirements.callback_enquiry,
+            status: "PENDING_ASSIGNMENT",
+          },
+        },
+      },
+    }, { database });
   } finally {
     setNotificationSocketServer(null);
   }

@@ -19,6 +19,7 @@ import {
   listNotifications,
   markNotificationViewed,
   acknowledgeNotification,
+  confirmCallbackTime,
   markNotificationRead,
   setMessageDeliveryStatus,
   updateConversationControl,
@@ -649,6 +650,11 @@ export async function postNotificationAssignment(request, response) {
     { actor: request.auth.user, actorId: request.auth.user.id, reassign: request.body.reassign },
   );
   response.json({ success: true, data: await deliverControlNotification(result.conversation_id, result) });
+}
+
+export async function postCallbackTimeConfirmation(request, response) {
+  const result = await confirmCallbackTime(request.params.id, { actor: request.auth.user });
+  response.json({ success: true, data: result });
 }
 
 export async function postMarkAllNotificationsRead(_request, response) {

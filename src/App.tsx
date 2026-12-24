@@ -2,7 +2,7 @@ import { FormEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, use
 import { io } from "socket.io-client";
 import "./auth.css";
 import { CompanyLogo } from "./CompanyLogo";
-import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
+import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmCallbackTime, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
 import { ReadableData } from "./ReadableData";
 import {
   getConversationScrollAction,
@@ -4662,19 +4662,25 @@ function SiteVisitNotificationToast({
 function NotificationDetailsDialog({
   item,
   error,
+  currentUserId,
+  isAdmin,
   onClose,
   onAcknowledge,
   onOpenConversation,
   onTakeOver,
   onAssign,
+  onConfirmCallbackTime,
 }: {
   item: CrmNotification;
   error: string;
+  currentUserId: string;
+  isAdmin: boolean;
   onClose: () => void;
   onAcknowledge: (id: string) => Promise<void>;
   onOpenConversation: (conversationId: string, channel: ConversationChannel | null, notificationId?: string) => Promise<void>;
   onTakeOver: (item: CrmNotification) => Promise<void>;
   onAssign: (item: CrmNotification) => Promise<void>;
+  onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
 }) {
   const [actionError, setActionError] = useState("");
   useEffect(() => {
@@ -4740,6 +4746,15 @@ function NotificationDetailsDialog({
         {item.starts_at && <div><span>VISIT</span><b>{notificationDateInKolkata(item.starts_at)} · {notificationVisitTimeInKolkata(item.starts_at)} IST</b></div>}
         <div><span>ASSIGNED EMPLOYEE</span><b>{item.assigned_to_name || "Not assigned"}</b></div>
         <div><span>NOTIFICATION STATUS</span><b>{item.notification_state}</b></div>
+        {item.kind === "callback_request" && item.requested_callback_date && item.requested_callback_time && (
+          <div><span>CALLBACK TIME</span><b>
+            {item.requested_callback_date} · {item.requested_callback_time} ({item.requested_callback_timezone || "Asia/Kolkata"})
+            {item.callback_confirmed_at ? " · Confirmed" : " · Requested, not confirmed"}
+          </b></div>
+        )}
+        {item.kind === "callback_request" && item.callback_confirmed_at && (
+          <div><span>CONFIRMATION EMAIL</span><b>{item.customer_confirmation_email_status || "Not queued"}</b></div>
+        )}
         {item.response_deadline_at && <div><span>WAITING TIME</span><b><NotificationCountdown notification={item}/></b></div>}
         <div className="booking-detail-notes"><span>LAST MESSAGE</span><p style={{ overflowWrap: "anywhere" }}>{item.additional_question || item.body}</p></div>
         <div className="booking-detail-notes"><span>RECOMMENDED NEXT ACTION</span><p>{recommendedAction}</p></div>
@@ -4748,6 +4763,13 @@ function NotificationDetailsDialog({
       <footer>
         {item.conversation_id && <Button secondary onClick={() => void runAction(() => onOpenConversation(item.conversation_id!, item.channel, item.id))}>Open conversation</Button>}
         {item.conversation_id && <Button secondary onClick={() => void runAction(() => onAssign(item))}>Assign employee</Button>}
+        {item.kind === "callback_request"
+          && item.assigned_to
+          && (isAdmin || item.assigned_to === currentUserId)
+          && item.requested_callback_date
+          && item.requested_callback_time
+          && !item.callback_confirmed_at
+          && <Button onClick={() => void runAction(() => onConfirmCallbackTime(item))}>Confirm requested time</Button>}
         {isAssistance && item.conversation_id && <Button onClick={() => void runAction(() => onTakeOver(item))}>Take over</Button>}
         {!item.acknowledged_at && <Button secondary onClick={() => void runAction(() => onAcknowledge(item.id))}>Mark handled</Button>}
         <Button secondary onClick={onClose}>Close</Button>
@@ -6009,6 +6031,19 @@ function App() {
     setActiveToast((current)=>current?.id===item.id?{...current,...updated}:current);
     onCreated();
   };
+  const confirmCallbackTimeRequest=async(item:CrmNotification)=>{
+    const updated=await confirmCallbackTime(item.id);
+    setNotificationDetails((current)=>current?.id===item.id?{
+      ...current,
+      callback_confirmed_at:updated.callback_confirmed_at,
+      requested_callback_date:updated.requested_callback_date,
+      requested_callback_time:updated.requested_callback_time,
+      requested_callback_timezone:updated.requested_callback_timezone,
+      assigned_to:updated.assigned_to,
+      assigned_to_name:updated.assigned_to_name,
+    }:current);
+    onCreated();
+  };
   const openAssignment=async(item:CrmNotification)=>{
     stopNotificationSound(item.id);
     setNotificationDetails(null);
@@ -6062,11 +6097,14 @@ function App() {
     {notificationDetails&&<NotificationDetailsDialog
       item={notificationDetails}
       error={notificationActionError}
+      currentUserId={user.id}
+      isAdmin={user.role==="admin"}
       onClose={()=>setNotificationDetails(null)}
       onAcknowledge={acknowledgeNotification}
       onOpenConversation={openNotificationConversation}
       onTakeOver={takeOverNotificationRequest}
       onAssign={openAssignment}
+      onConfirmCallbackTime={confirmCallbackTimeRequest}
     />}
     {assignmentTarget&&<NotificationAssignmentDialog
       notification={assignmentTarget}

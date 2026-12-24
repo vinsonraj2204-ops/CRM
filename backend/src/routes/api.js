@@ -96,6 +96,7 @@ import {
   postEmailWebhook,
   postMarkAllNotificationsRead,
   postNotificationAssignment,
+  postCallbackTimeConfirmation,
   postNotificationTakeover,
   postTelegramWebhook,
   postConversationTakeover,
@@ -356,6 +357,8 @@ router.post("/notifications/:id/takeover", authenticate, requireUser, validateNo
   asyncHandler(postNotificationTakeover));
 router.post("/notifications/:id/assign", authenticate, requireUser, validateNotificationId,
   parseBody(notificationAssignmentSchema), asyncHandler(postNotificationAssignment));
+router.post("/notifications/:id/confirm-callback-time", authenticate, requireUser, validateNotificationId,
+  asyncHandler(postCallbackTimeConfirmation));
 router.post("/notifications/:id/viewed", authenticate, requireUser, validateNotificationId,
   asyncHandler(postNotificationViewed));
 router.post("/notifications/:id/acknowledge", authenticate, requireUser, validateNotificationId,

@@ -115,7 +115,8 @@ test("callback assignment adds an employee message to the existing customer conv
   assert.equal(insertedMessages.length, 2);
   assert.equal(insertedMessages[0].values[0], conversationId);
   assert.match(insertedMessages[0].values[4], /Maya Chen has been assigned to assist you/);
-  assert.match(insertedMessages[0].values[4], /requested callback time 2026-12-24 at 3:00 PM/);
+  assert.match(insertedMessages[0].values[4], /requested callback time is 2026-12-24 at 3:00 PM/);
+  assert.match(insertedMessages[0].values[4], /has not yet been confirmed/);
   assert.equal(insertedMessages[0].values[1], `crm:haven-callback:${notificationId}:${nextEmployeeId}`);
   assert.equal(insertedMessages[0].values[1], insertedMessages[1].values[1]);
 });

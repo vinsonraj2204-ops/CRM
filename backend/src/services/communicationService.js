@@ -4,7 +4,10 @@ import { HttpError } from "../errors.js";
 import { recordActivity } from "./activityService.js";
 import { stableConversationId } from "./conversationIdentity.js";
 import { emitNotificationEvent } from "./notificationSocket.js";
-import { queueCallbackAssignmentEmails } from "./callbackAssignmentService.js";
+import {
+  queueCallbackAssignmentEmails,
+  queueCallbackConfirmationEmail,
+} from "./callbackAssignmentService.js";
 import { sendChannelMessage } from "./channelService.js";
 
 function attachTelegramIdentity(conversations, identities) {
@@ -605,7 +608,7 @@ export async function listNotifications({ unread = false, pending = false, limit
     `SELECT n.id::text, n.kind, n.channel, n.title, n.body, n.lead_id, n.conversation_id,
             n.site_visit_id, n.reservation_id, n.callback_request_id,
             n.created_at, n.read_at, n.viewed_at,
-            n.acknowledged_at,
+            n.acknowledged_at, n.callback_confirmed_at,
             n.additional_question, n.response_deadline_at, n.response_status,
             n.first_response_at, n.sla_met,
             (SELECT delivery.status FROM callback_assignment_email_deliveries delivery
@@ -614,6 +617,25 @@ export async function listNotifications({ unread = false, pending = false, limit
             (SELECT delivery.status FROM callback_assignment_email_deliveries delivery
              WHERE delivery.notification_id = n.id AND delivery.recipient_type = 'customer'
              ORDER BY delivery.id DESC LIMIT 1) AS customer_email_status,
+            (SELECT delivery.status FROM callback_assignment_email_deliveries delivery
+             WHERE delivery.notification_id = n.id AND delivery.recipient_type = 'customer_confirmation'
+             ORDER BY delivery.id DESC LIMIT 1) AS customer_confirmation_email_status,
+            COALESCE(
+              l.requirements #>> '{callback_enquiry,preferred_callback,date}',
+              l.requirements #>> '{callback_workflow,preferred_callback,date}',
+              l.requirements->>'preferred_callback_date'
+            ) AS requested_callback_date,
+            COALESCE(
+              l.requirements #>> '{callback_enquiry,preferred_callback,time}',
+              l.requirements #>> '{callback_workflow,preferred_callback,time}',
+              l.requirements->>'preferred_callback_time'
+            ) AS requested_callback_time,
+            COALESCE(
+              l.requirements #>> '{callback_enquiry,preferred_callback,timezone}',
+              l.requirements #>> '{callback_workflow,preferred_callback,timezone}',
+              l.requirements->>'preferred_callback_timezone',
+              'Asia/Kolkata'
+            ) AS requested_callback_timezone,
             COALESCE(n.assigned_to, v.assigned_to, c.assigned_to) AS assigned_to,
             COALESCE(assigned.display_name, conversation_assigned.display_name) AS assigned_to_name,
             CASE
@@ -830,8 +852,8 @@ export async function assignNotification(
         || requirements.preferred_callback_timezone
         || "Asia/Kolkata";
       const timeText = callbackDate && callbackTime
-        ? ` at your requested callback time ${callbackDate} at ${callbackTime} (${timezone})`
-        : " once you share a convenient callback time";
+        ? `The requested callback time is ${callbackDate} at ${callbackTime} (${timezone}). This is your preference and has not yet been confirmed.`
+        : "Please coordinate a convenient callback time with your assigned colleague.";
       const messageId = `crm:haven-callback:${current.id}:${assignedTo}`;
       await client.query(
         `INSERT INTO chat_messages (
@@ -843,7 +865,7 @@ export async function assignNotification(
           messageId,
           assignedTo,
           employeeResult.rows[0].display_name,
-          `${employeeResult.rows[0].display_name} has been assigned to assist you. They will call you${timeText}.`,
+          `${employeeResult.rows[0].display_name} has been assigned to assist you. ${timeText}`,
           JSON.stringify({
             callback_request_id: current.callback_request_id,
             requested_callback: callbackDate && callbackTime
@@ -882,6 +904,105 @@ export async function assignNotification(
       assigned_to_name: employeeResult.rows[0].display_name,
       response_status: takeover ? "Responded" : current.response_status === "Pending" ? "Assigned" : current.response_status,
       notification_message: controlNotice,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function confirmCallbackTime(
+  notificationId,
+  { actor, database = pool } = {},
+) {
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+    if (!actor || !["admin", "employee"].includes(actor.role)) {
+      throw new HttpError(403, "An authorized CRM employee is required.", "FORBIDDEN");
+    }
+    const result = await client.query(
+      `SELECT n.id, n.assigned_to, n.conversation_id, n.callback_request_id,
+              n.callback_confirmed_at, l.customer_name, l.requirements
+       FROM notifications n
+       JOIN leads l ON l.id = n.lead_id
+       WHERE n.id = $1 AND n.kind = 'callback_request'
+       FOR UPDATE OF n`,
+      [notificationId],
+    );
+    if (!result.rowCount) {
+      throw new HttpError(404, "Callback request not found.", "CALLBACK_REQUEST_NOT_FOUND");
+    }
+    const callback = result.rows[0];
+    if (!callback.assigned_to || !callback.callback_request_id) {
+      throw new HttpError(409, "Assign an employee before confirming the callback time.", "CALLBACK_NOT_ASSIGNED");
+    }
+    if (actor.role !== "admin" && callback.assigned_to !== actor.id) {
+      throw new HttpError(403, "Only the assigned employee or a manager can confirm this callback.", "CALLBACK_CONFIRMATION_FORBIDDEN");
+    }
+
+    const requirements = callback.requirements || {};
+    const callbackDetails = requirements.callback_enquiry || requirements.callback_workflow || {};
+    const preferred = callbackDetails.preferred_callback || {};
+    const date = preferred.date || requirements.preferred_callback_date;
+    const time = preferred.time || requirements.preferred_callback_time;
+    const timezone = preferred.timezone
+      || requirements.preferred_callback_timezone
+      || "Asia/Kolkata";
+    if (!date || !time) {
+      throw new HttpError(409, "A requested callback date and time are required.", "CALLBACK_TIME_MISSING");
+    }
+    const employeeResult = await client.query(
+      "SELECT id, display_name FROM users WHERE id = $1 AND is_active = TRUE",
+      [callback.assigned_to],
+    );
+    if (!employeeResult.rowCount) {
+      throw new HttpError(409, "The assigned employee is no longer active.", "CALLBACK_EMPLOYEE_UNAVAILABLE");
+    }
+    const confirmedAt = callback.callback_confirmed_at || new Date().toISOString();
+    await client.query(
+      `UPDATE notifications
+       SET callback_confirmed_at = COALESCE(callback_confirmed_at, NOW())
+       WHERE id = $1`,
+      [notificationId],
+    );
+    const messageId = `crm:haven-callback-confirmed:${callback.callback_request_id}`;
+    await client.query(
+      `INSERT INTO chat_messages (
+         conversation_id, external_id, role, sender_id, sender_name, content, delivery_status, metadata
+       ) VALUES ($1, $2, 'employee', $3, $4, $5, 'sent', $6::jsonb)
+       ON CONFLICT (external_id) DO NOTHING`,
+      [
+        callback.conversation_id,
+        messageId,
+        callback.assigned_to,
+        employeeResult.rows[0].display_name,
+        `${employeeResult.rows[0].display_name} has confirmed your callback for ${date} at ${time} (${timezone}).`,
+        JSON.stringify({
+          callback_request_id: callback.callback_request_id,
+          confirmed_callback: { date, time, timezone },
+          callback_status: "confirmed",
+        }),
+      ],
+    );
+    await client.query(
+      "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
+      [callback.conversation_id],
+    );
+    await queueCallbackConfirmationEmail(notificationId, { database: client });
+    await client.query("COMMIT");
+    emitNotificationEvent("notification:updated", { notificationId: String(notificationId) });
+    return {
+      id: String(notificationId),
+      conversation_id: callback.conversation_id,
+      callback_confirmed_at: confirmedAt,
+      requested_callback_date: date,
+      requested_callback_time: time,
+      requested_callback_timezone: timezone,
+      assigned_to: callback.assigned_to,
+      assigned_to_name: employeeResult.rows[0].display_name,
     };
   } catch (error) {
     await client.query("ROLLBACK");

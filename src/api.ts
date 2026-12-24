@@ -610,6 +610,11 @@ export type CrmNotification = {
   callback_request_id?: string | null;
   employee_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
   customer_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
+  customer_confirmation_email_status?: "pending" | "sending" | "submitted" | "failed" | null;
+  callback_confirmed_at?: string | null;
+  requested_callback_date?: string | null;
+  requested_callback_time?: string | null;
+  requested_callback_timezone?: string | null;
   reservation_id: string | null;
   created_at: string;
   read_at: string | null;
@@ -1296,6 +1301,19 @@ export function acknowledgeNotification(id: string) {
     `/notifications/${encodeURIComponent(id)}/acknowledge`,
     { method: "POST" },
   );
+}
+
+export function confirmCallbackTime(id: string) {
+  return notificationActionRequest<{
+    id: string;
+    conversation_id: string;
+    callback_confirmed_at: string;
+    requested_callback_date: string;
+    requested_callback_time: string;
+    requested_callback_timezone: string;
+    assigned_to: string;
+    assigned_to_name: string;
+  }>(`/notifications/${encodeURIComponent(id)}/confirm-callback-time`, { method: "POST" });
 }
 
 export function markAllNotificationsRead() {
