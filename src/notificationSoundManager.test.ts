@@ -248,26 +248,16 @@ test("sound disable and natural audio end stop playback without replaying an ID"
   manager.destroy();
 });
 
-test("notifications wait while hidden and resume once when the tab becomes visible", async () => {
+test("notification playback starts immediately after sound is enabled", async () => {
   const audio = new FakeAudio();
   const scheduler = fakeScheduler();
   const manager = new NotificationSoundManager(audio, { schedule: scheduler.schedule });
   manager.setReady(true);
-  manager.setVisible(false);
-  manager.playOnce("notification-hidden", 0.5);
-
-  assert.equal(audio.playCalls, 0);
-  manager.setVisible(true);
+  manager.playOnce("notification-background", 0.5);
   await flushPromises();
   assert.equal(audio.playCalls, 1);
   assert.equal(scheduler.timers.length, 1);
 
-  manager.setVisible(false);
-  assert.equal(audio.currentTime, 0);
-  assert.equal(scheduler.timers[0].cancelled, true);
-  manager.setVisible(true);
-  await flushPromises();
-  assert.equal(audio.playCalls, 2);
   manager.destroy();
 });
 

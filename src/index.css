@@ -991,3 +991,9 @@ button{border:0;background:none;color:inherit}.app-shell{display:flex;height:100
 .brand-mark img{position:absolute;left:-16px;top:calc(50% + 8.5px);width:235px;height:auto;max-width:none;object-fit:contain;transform:translateY(-50%)}
 .company-upload .brand-mark img{left:-21px;top:calc(50% + 11px);width:310px}
 .app-shell:has(.comm-page) .sidebar-brand .brand-mark img{left:-10px;top:calc(50% + 5.5px);width:152px;height:auto}
+.dashboard-enable-sound{white-space:nowrap}
+.dashboard-sound-error{margin:-7px 0 14px;color:#c84d60;font-size:10px;line-height:1.5}
+@media(max-width:850px){
+  .reference-page-head{align-items:flex-start;flex-direction:column;gap:12px}
+  .reference-page-head .head-actions{justify-content:flex-start;flex-wrap:wrap}
+}

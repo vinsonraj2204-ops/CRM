@@ -10,6 +10,7 @@ import {
   mergeConversationMessages,
   reconcileOptimisticMessage,
 } from "./conversationMessages";
+import { collectNewNotifications } from "./notificationEvents";
 import { NotificationSoundManager } from "./notificationSoundManager";
 
 type Page =
@@ -581,7 +582,7 @@ function RevenueChart({
   </div>;
 }
 
-function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram }: { setPage: (p: Page) => void; employee: boolean; employeeName: string; reloadKey: number; onLinkTelegram: () => void }) {
+function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundReady, soundError, onEnableSound }: { setPage: (p: Page) => void; employee: boolean; employeeName: string; reloadKey: number; onLinkTelegram: () => void; soundReady: boolean; soundError: string; onEnableSound: () => void }) {
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -641,8 +642,9 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram }: { setPa
   return <div className="page reference-dashboard">
     <div className="reference-page-head">
       <div><span className="eyebrow">WORKSPACE OVERVIEW</span><h1>Dashboard</h1><p>{now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" })}</p></div>
-      <div className="head-actions"><Button secondary icon="chat" onClick={onLinkTelegram}>Link Telegram</Button><Button secondary icon="chart" onClick={() => setPage("Reports")}>View reports</Button><Button icon="plus" onClick={() => setPage("Leads")}>New lead</Button></div>
+      <div className="head-actions">{!soundReady && <Button secondary icon="bell" className="dashboard-enable-sound" onClick={onEnableSound}>Enable notification sound</Button>}<Button secondary icon="chat" onClick={onLinkTelegram}>Link Telegram</Button><Button secondary icon="chart" onClick={() => setPage("Reports")}>View reports</Button><Button icon="plus" onClick={() => setPage("Leads")}>New lead</Button></div>
     </div>
+    {soundError && <p className="dashboard-sound-error" role="alert">{soundError}</p>}
     {error && <p className="auth-error" role="alert">{error}</p>}
     <section className="reference-welcome">
       <div className="reference-welcome-art"/>
@@ -5727,12 +5729,8 @@ function App() {
     });
     soundManager.setFallbackEnabled(true);
     notificationSoundManagerRef.current = soundManager;
-    const updateVisibility = () => soundManager.setVisible(document.visibilityState === "visible");
-    updateVisibility();
-    document.addEventListener("visibilitychange", updateVisibility);
     return () => {
       soundManager.destroy();
-      document.removeEventListener("visibilitychange", updateVisibility);
       notificationSoundManagerRef.current = null;
       const context = fallbackAudioContextRef.current;
       fallbackAudioContextRef.current = null;
@@ -5838,8 +5836,10 @@ function App() {
           ));
           if (outstanding) setActiveToast(outstanding);
         } else {
-          const newItems = result.notifications.filter((item) => !notificationSeenIdsRef.current.has(item.id));
-          newItems.forEach((item) => notificationSeenIdsRef.current.add(item.id));
+          const { newItems, newAlerts } = collectNewNotifications(
+            result.notifications,
+            notificationSeenIdsRef.current,
+          );
           newItems
             .filter((item) => !item.acknowledged_at && !item.viewed_at)
             .forEach((item) => notificationSoundManagerRef.current?.playOnce(
@@ -5847,10 +5847,6 @@ function App() {
               soundVolumeRef.current / 100,
               item.kind === "customer_assistance",
             ));
-          const newAlerts = newItems.filter((item) => (
-            !item.viewed_at
-            && (item.kind === "customer_assistance" || item.kind === "site_visit" || item.kind === "customer_message" || item.kind === "callback_request")
-          ));
           const nextToast = newAlerts.find((item) => !dismissedNotificationIdsRef.current.has(item.id));
           if (nextToast) setActiveToast(nextToast);
         }
@@ -5885,8 +5881,7 @@ function App() {
           ...(payload.notificationId ? [payload.notificationId] : []),
         ];
         callbackIds.forEach((id) => {
-          if (!id || notificationSeenIdsRef.current.has(id)) return;
-          notificationSeenIdsRef.current.add(id);
+          if (!id) return;
           notificationSoundManagerRef.current?.playOnce(
             id,
             soundVolumeRef.current / 100,
@@ -5976,7 +5971,7 @@ function App() {
   useEffect(() => {
     if (soundReady || !soundEnabled) return undefined;
     const enableAudioOnInteraction = (event: Event) => {
-      if (event.target instanceof Element && event.target.closest(".notification-test-sound")) return;
+      if (event.target instanceof Element && event.target.closest(".notification-test-sound, .dashboard-enable-sound")) return;
       void initializeSound(false);
     };
     window.addEventListener("pointerdown", enableAudioOnInteraction);
@@ -6153,7 +6148,7 @@ function App() {
     setAssignmentTarget(item);
   };
   const content:Record<Page,ReactNode>={
-    Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated}/>,
+    Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)} soundReady={soundReady} soundError={soundError} onEnableSound={()=>toggleSound(true)}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated}/>,
     Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
     Communication:<Communication key={`${conversationTargetChannel || "live_chat"}:${conversationTarget || "communication"}`} user={user} initialConversationId={conversationTarget} initialConversationChannel={conversationTargetChannel} setPage={setPage}/>, Employees:<Employees user={user} reloadKey={reloadKey} onChanged={onCreated}/>, Activity:<Activity/>, Reports:<Reports/>, Notifications:<Notifications
       currentUserId={user.id}

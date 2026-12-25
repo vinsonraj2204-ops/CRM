@@ -43,7 +43,6 @@ export class NotificationSoundManager {
   private generation = 0;
   private ready = false;
   private enabled = true;
-  private visible = true;
   private fallbackEnabled = false;
   private playing = false;
   private playRequestPending = false;
@@ -105,33 +104,12 @@ export class NotificationSoundManager {
     }
   }
 
-  setVisible(visible: boolean) {
-    if (this.visible === visible) return;
-    this.visible = visible;
-    if (!visible && (this.playing || this.playRequestPending)) {
-      this.generation += 1;
-      this.cancelPlaybackTimeout?.();
-      this.cancelPlaybackTimeout = null;
-      this.playing = false;
-      this.playRequestPending = false;
-      if (this.audio) {
-        this.audio.pause();
-        this.audio.currentTime = 0;
-        this.audio.loop = false;
-      }
-      this.cancelFallbackPlayback?.();
-      this.cancelFallbackPlayback = null;
-    } else if (visible) {
-      this.startNext();
-    }
-  }
-
   setFallbackEnabled(enabled: boolean) {
     if (this.fallbackEnabled === enabled) return;
     const request = this.currentRequest;
     if (this.playing || this.playRequestPending) this.resetCurrentPlayback();
     this.fallbackEnabled = enabled;
-    if (request && this.ready && this.enabled && this.visible) {
+    if (request && this.ready && this.enabled) {
       if (enabled) this.startFallbackPlayback(request);
       else {
         this.currentRequest = request;
@@ -198,7 +176,7 @@ export class NotificationSoundManager {
   }
 
   private startNext() {
-    if (!this.ready || !this.enabled || !this.visible || this.playing || this.playRequestPending) return;
+    if (!this.ready || !this.enabled || this.playing || this.playRequestPending) return;
     const repeatingRequest = this.repeatingRequests.entries().next().value;
     const request = this.currentRequest || (repeatingRequest
       ? { id: repeatingRequest[0], volume: repeatingRequest[1], repeat: true }
