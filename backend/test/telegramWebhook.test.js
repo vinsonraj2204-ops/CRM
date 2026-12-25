@@ -5,6 +5,7 @@ import request from "supertest";
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:1/test";
 process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-characters";
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-integration-secret-that-is-at-least-thirty-two-characters";
+process.env.AI_AGENT_BASE_URL = "http://127.0.0.1:8000";
 process.env.TELEGRAM_BOT_TOKEN = "123456789:unit-test-bot-token";
 process.env.TELEGRAM_WEBHOOK_SECRET = "unit-test-webhook-secret-with-sufficient-length";
 
@@ -21,6 +22,7 @@ const {
   sendPersistedTelegramCommandReply,
 } = await import("../src/controllers/communicationController.js");
 const { pool } = await import("../src/db/pool.js");
+const { telegramBotCommands } = await import("../src/services/telegramService.js");
 
 const telegramUpdate = {
   update_id: 42001,
@@ -181,6 +183,13 @@ test("Telegram employee command aliases and link codes route to the employee han
     assert.ok(parseTelegramCommand(command), `${command} should be recognized`);
   }
   assert.equal(getTelegramCommandReply("/help"), null);
+  assert.deepEqual(
+    telegramBotCommands.map(({ command }) => command),
+    [
+      "start", "booking", "link", "unlink", "employee", "myconversations",
+      "takeover", "returnai", "mytasks", "leads", "followups", "visits", "myprofile",
+    ],
+  );
 });
 
 test("Telegram webhook rejects updates with an invalid secret", async () => {
@@ -242,7 +251,7 @@ test("Telegram webhook acknowledges duplicate updates without processing them ag
   }
 });
 
-test("Telegram webhook collects a name after /start and Hi", async () => {
+test("Telegram webhook forwards /start and normal messages to HAVEN as text-only replies", async () => {
   const originalQuery = pool.query;
   const originalConnect = pool.connect;
   const originalFetch = globalThis.fetch;
@@ -257,6 +266,9 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
   };
   const sentMessages = [];
   const pendingReplies = [];
+  const forwardedMessages = [];
+  let failAgent = false;
+  let controlMode = "ai";
   const finishedUpdates = new Set();
   const updateFinishWaiters = new Map();
   const result = (rows = []) => ({ rows, rowCount: rows.length });
@@ -293,7 +305,7 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     if (statement.includes("SELECT COUNT(*)::int AS total")) return result([{ total: 1 }]);
     if (statement.includes("INSERT INTO conversations (")) {
       database.conversationExists = true;
-      return result([{ mode: "ai", version: 1, waiting_for_employee: false }]);
+      return result([{ mode: controlMode, version: 1, waiting_for_employee: false }]);
     }
     if (statement.includes("INSERT INTO lead_identities")) {
       database.identities.push({ channel: values[0], external_id: values[1] });
@@ -312,6 +324,13 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     if (statement.includes("SELECT id, content FROM chat_messages")) {
       const message = database.messages.get(values[1]);
       return message ? result([{ id: message.id, content: message.content }]) : result();
+    }
+    if (statement.includes("SELECT control_mode, control_version, waiting_for_employee")) {
+      return result([{
+        control_mode: controlMode,
+        control_version: controlMode === "ai" ? 1 : 2,
+        waiting_for_employee: controlMode === "human",
+      }]);
     }
     if (statement.includes("SELECT delivery_status,")) {
       const message = [...database.messages.values()].find((item) => item.id === String(values[0]));
@@ -364,6 +383,27 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     release() {},
   });
   globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/api/integrations/channels/telegram")) {
+      if (failAgent) throw new Error("test HAVEN unavailable");
+      const body = JSON.parse(options.body);
+      forwardedMessages.push(body);
+      const reply = body.message === "/start"
+        ? "Hi! Welcome to HAVEN Real Estate. How can I help you today?"
+        : body.message === "Hi"
+          ? "May I know your name, please?"
+          : body.message === "Live chat"
+            ? "A teammate has been notified and will reply here soon."
+            : "Nice to meet you, Arjun! Are you looking to buy or sell a property?";
+      if (body.message === "Live chat") controlMode = "human";
+      return new Response(JSON.stringify({
+        message: reply,
+        message_id: `haven:${body.message_id}`,
+        control: body.message === "Live chat" ? "waiting" : "ai",
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (String(url).endsWith("/sendMessage")) {
       const body = JSON.parse(options.body);
       sentMessages.push(body);
@@ -414,13 +454,49 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     await withTimeout(finished, `webhook processing for ${text}`);
     return sent;
   };
+  const postMessageWithoutReply = async (updateId, messageId, text) => {
+    const finished = waitForUpdateFinished(updateId);
+    const response = await request(app)
+      .post("/api/webhooks/telegram")
+      .set("x-telegram-bot-api-secret-token", process.env.TELEGRAM_WEBHOOK_SECRET)
+      .send({
+        update_id: updateId,
+        message: {
+          message_id: messageId,
+          chat: { id: 123456, type: "private" },
+          from: { id: 123456, first_name: "Customer" },
+          text,
+        },
+      });
+    assert.equal(response.status, 200);
+    await withTimeout(finished, `webhook processing for ${text}`);
+  };
 
   try {
     await postMessage(42010, 26, "/start");
     await postMessage(42011, 27, "Hi");
+    database.requirements.telegram_search_state = {
+      pendingAction: "ask_name",
+      customerVerificationVersion: 3,
+    };
     const reply = await postMessage(42012, 28, "I'm Arjun");
     assert.equal(reply.text, "Nice to meet you, Arjun! Are you looking to buy or sell a property?");
     assert.equal(sentMessages.length, 3);
+    assert.deepEqual(forwardedMessages.map(({ message }) => message), ["/start", "Hi", "I'm Arjun"]);
+    assert.equal(new Set(forwardedMessages.map(({ external_id }) => external_id)).size, 1);
+    assert.equal(database.messages.size, 6);
+    assert.ok(sentMessages.every(({ reply_markup }) => reply_markup?.remove_keyboard === true));
+    failAgent = true;
+    const unavailableReply = await postMessage(42013, 29, "What else can you help with?");
+    assert.equal(unavailableReply.text, "The HAVEN assistant is temporarily unavailable. Please try again shortly.");
+    failAgent = false;
+    const handoffReply = await postMessage(42014, 30, "Live chat");
+    assert.equal(handoffReply.text, "A teammate has been notified and will reply here soon.");
+    const forwardedBeforeHumanMessage = forwardedMessages.length;
+    const sentBeforeHumanMessage = sentMessages.length;
+    await postMessageWithoutReply(42015, 31, "Is anyone there?");
+    assert.equal(forwardedMessages.length, forwardedBeforeHumanMessage);
+    assert.equal(sentMessages.length, sentBeforeHumanMessage);
   } finally {
     pool.query = originalQuery;
     pool.connect = originalConnect;
@@ -611,7 +687,7 @@ test("Telegram webhook returns 200 while the claimed update is still processing"
     processingReleased = true;
     releaseProcessing.reject(new Error("Release isolated background processing."));
     await processingFinishedPromise;
-    assert.equal(fallbackPayload.text, "Sorry, something went wrong while processing that step. Please try the same reply again. Send /cancel to stop.");
+    assert.equal(fallbackPayload.text, "Sorry, I couldn't process that message. Please try again shortly.");
     assert.equal(fallbackPayload.chat_id, "123456");
   } finally {
     if (!processingReleased) releaseProcessing.reject(new Error("Release isolated background processing."));

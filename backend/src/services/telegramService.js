@@ -6,17 +6,18 @@ import { pool } from "../db/pool.js";
 const API_BASE = "https://api.telegram.org";
 export const telegramBotCommands = [
   { command: "start", description: "Open HAVEN Property Assistant" },
-  { command: "menu", description: "Show the HAVEN options" },
-  { command: "help", description: "Get help using HAVEN" },
-  { command: "bookings", description: "View your booking details" },
-  { command: "book", description: "Start a property booking" },
-  { command: "update", description: "Update an existing booking" },
-  { command: "visits", description: "View your site visits" },
-  { command: "properties", description: "Search available properties" },
-  { command: "recommend", description: "Get property recommendations" },
-  { command: "reschedule", description: "Reschedule a site visit" },
-  { command: "cancel", description: "Cancel a site visit" },
-  { command: "human", description: "Request a human assistant" },
+  { command: "booking", description: "Check a booking by its Booking ID" },
+  { command: "link", description: "Link your CRM employee account" },
+  { command: "unlink", description: "Unlink your CRM employee account" },
+  { command: "employee", description: "Show employee command help" },
+  { command: "myconversations", description: "View your assigned conversations" },
+  { command: "takeover", description: "Take over a conversation" },
+  { command: "returnai", description: "Return a conversation to HAVEN AI" },
+  { command: "mytasks", description: "View your CRM tasks" },
+  { command: "leads", description: "View leads authorized for your role" },
+  { command: "followups", description: "View your open follow-ups" },
+  { command: "visits", description: "View site visits authorized for your role" },
+  { command: "myprofile", description: "View your linked CRM employee profile" },
 ];
 
 export function maskTelegramChatId(chatId) {
