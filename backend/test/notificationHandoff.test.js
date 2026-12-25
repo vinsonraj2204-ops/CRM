@@ -842,10 +842,16 @@ test("retries create one CRM callback notification and suppress duplicate custom
       enquiry: {
         ...payload.enquiry,
         requirements: {
-          callback_requested: true,
+          callback_requested: false,
           callback_status: "COLLECTING",
-          callback_workflow: { status: "COLLECTING" },
-          callback_enquiry: { status: "COLLECTING" },
+          callback_workflow: {
+            request_id: "callback-request-1",
+            status: "COLLECTING",
+          },
+          callback_enquiry: {
+            request_id: "callback-request-1",
+            status: "COLLECTING",
+          },
         },
       },
       messages: [{
@@ -864,6 +870,10 @@ test("retries create one CRM callback notification and suppress duplicate custom
 
     await syncConversation("haven-callback-conversation", payload, { database });
     await syncConversation("haven-callback-conversation", payload, { database });
+    assert.equal(callbackNotifications.size, 1);
+    assert.equal(events.filter(({ payload: eventPayload }) => (
+      eventPayload.kind === "callback_request"
+    )).length, 1);
     await syncConversation("haven-callback-conversation", {
       ...payload,
       enquiry: {
@@ -923,10 +933,16 @@ test("retries create one CRM callback notification and suppress duplicate custom
       enquiry: {
         ...telegramPayload.enquiry,
         requirements: {
-          callback_requested: true,
+          callback_requested: false,
           callback_status: "SUBMITTING",
-          callback_workflow: { status: "SUBMITTING" },
-          callback_enquiry: { status: "SUBMITTING" },
+          callback_workflow: {
+            request_id: "telegram-callback-request-1",
+            status: "COLLECTING",
+          },
+          callback_enquiry: {
+            request_id: "telegram-callback-request-1",
+            status: "COLLECTING",
+          },
         },
       },
       messages: [{

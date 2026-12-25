@@ -24,6 +24,7 @@ export async function syncConversation(conversationId, payload, { database = poo
   )) || callbackCandidates[0] || {};
   const callbackReference = callback.request_id || callback.idempotency_key;
   const callbackRequestId = ["live_chat", "telegram"].includes(channel)
+    && requirements.callback_requested === true
     && typeof callbackReference === "string"
     ? callbackReference.trim()
     : "";
