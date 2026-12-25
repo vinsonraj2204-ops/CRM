@@ -163,7 +163,7 @@ test("natural-language menu intents route to the existing Telegram workflows", a
     ["Update Existing Booking", "update_booking"],
     ["Site Visit Information", "site_visit_info"],
     ["Search Properties", "search_properties"],
-    ["AI Property Recommendations", "property_recommendations"],
+    ["AI Property Recommendation", "property_recommendations"],
     ["I want to change my visit date", "change_visit"],
     ["Cancel my appointment", "cancel_visit"],
     ["AI FAQ Assistant", "faq"],

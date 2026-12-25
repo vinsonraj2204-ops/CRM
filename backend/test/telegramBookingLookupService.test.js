@@ -46,6 +46,8 @@ const booking = {
   price: "8500000",
   site_visit_starts_at: "2026-06-20T05:30:00.000Z",
   site_visit_timezone: "Asia/Kolkata",
+  assigned_employee_name: "Lead Assignee",
+  assigned_employee_email: "assignee@example.test",
 };
 
 function databaseWith({
@@ -60,6 +62,8 @@ function databaseWith({
         return { rows: selectedCustomers.filter((row) => selected.has(row.lead_id)) };
       }
       if (statement.includes("WITH booking_records AS")) {
+        assert.match(statement, /COALESCE\(visit_assigned\.display_name, lead_assigned\.display_name\)/);
+        assert.match(statement, /COALESCE\(visit_assigned\.email, lead_assigned\.email\)/);
         return {
           rows: bookings.filter((row) => !row.lead_id || row.lead_id === values[1]),
         };
@@ -207,8 +211,12 @@ test("a single CRM match still requires both the full registered phone and Booki
   assert.match(verified.reply, /Customer Name: Rajesh Kumar/);
   assert.match(verified.reply, /Booking ID: SV-76C4C6A99B15/);
   assert.match(verified.reply, /Property: Porur Heights/);
+  assert.match(verified.reply, /Property Address: 12 Example Road, Porur/);
+  assert.match(verified.reply, /Google Maps: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=12%20Example%20Road%2C%20Porur%2C%20Chennai/);
   assert.match(verified.reply, /Booking Status: Confirmed/);
   assert.match(verified.reply, /Site Visit:/);
+  assert.match(verified.reply, /Assigned Employee: Lead Assignee/);
+  assert.match(verified.reply, /Employee Contact: assignee@example\.test/);
   assert.doesNotMatch(verified.reply, /Property ID:|9876543210|76c4c6a9-9b15/i);
 });
 

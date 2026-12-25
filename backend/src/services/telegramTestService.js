@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { HttpError } from "../errors.js";
 import { pool } from "../db/pool.js";
 import { stableConversationId } from "./conversationIdentity.js";
+import { telegramMainMenuWelcome } from "./telegramConversationService.js";
 
 const ENROLLMENT_TTL_MINUTES = 10;
 const SESSION_TTL_MINUTES = 20;
@@ -183,72 +184,14 @@ export async function enrollTelegramTestSession(
   }
 }
 
-async function callIsolatedAgent(payload) {
-  if (!config.aiAgentBaseUrl) {
-    throw new HttpError(503, "The AI agent URL is not configured.", "AI_AGENT_NOT_CONFIGURED");
-  }
-  let url;
-  try {
-    url = new URL(config.aiAgentBaseUrl);
-  } catch {
-    throw new HttpError(500, "The configured AI agent URL is invalid.", "AI_AGENT_URL_INVALID");
-  }
-  if (
-    (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url.hostname))
-    || url.username
-    || url.password
-    || url.search
-    || url.hash
-  ) {
-    throw new HttpError(500, "The configured AI agent URL is not allowed.", "AI_AGENT_URL_INVALID");
-  }
-  let response;
-  try {
-    response = await fetch(`${config.aiAgentBaseUrl}/api/integrations/channels/telegram/test`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.integrationToken}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(payload),
-      redirect: "error",
-      signal: AbortSignal.timeout(60_000),
-    });
-  } catch (error) {
-    throw new HttpError(502, "The isolated AI agent could not be reached.", "AI_AGENT_TEST_UNAVAILABLE");
-  }
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new HttpError(502, "The isolated AI agent returned an invalid response.", "AI_AGENT_TEST_INVALID_RESPONSE");
-  }
-  if (!response.ok || typeof result?.message !== "string" || !result.message.trim()) {
-    const agentCode = result?.detail?.code;
-    const errorCode = typeof agentCode === "string" && /^[A-Z0-9_]{1,80}$/.test(agentCode)
-      ? agentCode
-      : "AI_AGENT_TEST_FAILED";
-    throw new HttpError(502, "The isolated AI agent could not process this test message.", errorCode);
-  }
-  return result.message;
-}
-
-function testAgentErrorCode(error) {
-  return typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code)
-    ? error.code
-    : "AI_AGENT_TEST_FAILED";
-}
-
 export async function processTelegramTestMessage(
   sessionId,
   externalUpdateId,
   content,
-  { database = pool, runAgent = callIsolatedAgent } = {},
+  { database = pool } = {},
 ) {
   const client = await database.connect();
   let update;
-  let history;
   try {
     await client.query("BEGIN");
     const session = await client.query(
@@ -332,19 +275,6 @@ export async function processTelegramTestMessage(
        WHERE id = $1`,
       [sessionId],
     );
-    const prior = await client.query(
-      `SELECT incoming_text, response_text
-       FROM telegram_test_updates
-       WHERE session_id = $1 AND status = 'completed'
-       ORDER BY created_at, id`,
-      [sessionId],
-    );
-    history = prior.rows.flatMap((row) => [
-      { role: "customer", content: row.incoming_text },
-      { role: "assistant", content: row.response_text },
-    ]);
-    history.push({ role: "customer", content: content.slice(0, 4000) });
-    history = history.slice(-40);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -354,7 +284,7 @@ export async function processTelegramTestMessage(
   }
 
   try {
-    const responseText = await runAgent({ session_id: sessionId, messages: history });
+    const responseText = telegramMainMenuWelcome;
     await database.query(
       `UPDATE telegram_test_updates
        SET response_text = $2, status = 'completed', error_code = NULL, updated_at = NOW()
@@ -363,8 +293,10 @@ export async function processTelegramTestMessage(
     );
     return { status: "completed", response: responseText.slice(0, 4000) };
   } catch (error) {
-    const errorCode = testAgentErrorCode(error);
-    console.error("[TELEGRAM_TEST] Isolated AI processing failed.", {
+    const errorCode = typeof error?.code === "string" && /^[A-Z0-9_]{1,80}$/.test(error.code)
+      ? error.code
+      : "TELEGRAM_TEST_REPLY_FAILED";
+    console.error("[TELEGRAM_TEST] Isolated menu response could not be persisted.", {
       sessionId,
       externalUpdateId,
       errorCode,

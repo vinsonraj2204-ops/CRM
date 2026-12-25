@@ -10,6 +10,7 @@ import {
 import { submitSiteVisitConfirmationEmail } from "./channelService.js";
 import { getProperty, listProperties } from "./propertyService.js";
 import { recordActivity } from "./activityService.js";
+import { emitNotificationEvent } from "./notificationSocket.js";
 import { startTelegramBookingLookup } from "./telegramBookingLookupService.js";
 import { requestConversationHandoff } from "./conversationService.js";
 import {
@@ -75,7 +76,7 @@ export function parseTelegramGlobalIntent(message, { isCallback = false } = {}) 
     return "site_visit_info";
   }
   if (/^(?:search properties|search property)[.!? ]*$/.test(text)) return "search_properties";
-  if (/^(?:ai property recommendations|property recommendations|recommend a property)[.!? ]*$/.test(text)) {
+  if (/^(?:ai property recommendations?|property recommendations|recommend a property)[.!? ]*$/.test(text)) {
     return "property_recommendations";
   }
   if (/^(?:ai faq assistant|faq|frequently asked questions)[.!? ]*$/.test(text)) return "faq";
@@ -108,7 +109,7 @@ export const telegramMainMenuOptions = [
   { number: "3", label: "Update Existing Booking", intent: "update_booking" },
   { number: "4", label: "Site Visit Information", intent: "site_visit_info" },
   { number: "5", label: "Search Property", intent: "search_properties" },
-  { number: "6", label: "AI Property Recommendations", intent: "property_recommendations" },
+  { number: "6", label: "AI Property Recommendation", intent: "property_recommendations" },
   { number: "7", label: "Reschedule Site Visit", intent: "change_visit" },
   { number: "8", label: "Cancel Visit", intent: "cancel_visit" },
   { number: "9", label: "Human Assistant", intent: "human_assistant" },
@@ -997,8 +998,9 @@ async function createTelegramBookingOutcome({
   };
 }
 
-async function updateVerifiedCustomerEmail({ leadId, email, database }) {
+async function updateVerifiedCustomerEmail({ leadId, conversationId, email, database }) {
   const client = await database.connect();
+  let notificationId = null;
   try {
     await client.query("BEGIN");
     const leadResult = await client.query(
@@ -1051,6 +1053,15 @@ async function updateVerifiedCustomerEmail({ leadId, email, database }) {
       record_id: leadId,
       customer_name: lead.customer_name,
     }, { database: client });
+    const notification = await client.query(
+      `INSERT INTO notifications (kind, channel, title, body, lead_id, conversation_id)
+       VALUES ('customer_message', 'telegram', 'Customer email updated',
+               'A customer updated their registered CRM email address via Telegram.',
+               $1, $2)
+       RETURNING id::text`,
+      [leadId, conversationId],
+    );
+    notificationId = notification.rows[0]?.id || null;
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -1060,6 +1071,13 @@ async function updateVerifiedCustomerEmail({ leadId, email, database }) {
     throw error;
   } finally {
     client.release();
+  }
+  if (notificationId) {
+    emitNotificationEvent("notification:created", {
+      notificationId,
+      channel: "telegram",
+      kind: "customer_message",
+    });
   }
 }
 
@@ -1226,6 +1244,7 @@ export async function advanceTelegramPendingAction({
     try {
       await updateVerifiedCustomerEmail({
         leadId: state.verifiedLeadId,
+        conversationId,
         email: state.pendingCustomerEmail,
         database,
       });

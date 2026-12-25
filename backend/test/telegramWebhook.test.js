@@ -7,6 +7,7 @@ process.env.JWT_SECRET ||= "unit-test-jwt-secret-that-is-at-least-thirty-two-cha
 process.env.CRM_INTEGRATION_TOKEN ||= "unit-test-integration-secret-that-is-at-least-thirty-two-characters";
 process.env.TELEGRAM_BOT_TOKEN = "123456789:unit-test-bot-token";
 process.env.TELEGRAM_WEBHOOK_SECRET = "unit-test-webhook-secret-with-sufficient-length";
+process.env.AI_AGENT_BASE_URL = "https://haven.unit.test";
 
 const { app } = await import("../src/app.js");
 const {
@@ -242,7 +243,7 @@ test("Telegram webhook acknowledges duplicate updates without processing them ag
   }
 });
 
-test("Telegram webhook collects a name after /start and Hi", async () => {
+test("Telegram webhook serves its menu and employee command list without calling HAVEN AI", async () => {
   const originalQuery = pool.query;
   const originalConnect = pool.connect;
   const originalFetch = globalThis.fetch;
@@ -254,11 +255,13 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     identities: [],
     messages: new Map(),
     nextMessageId: 1,
+    customerAssistanceNotifications: 0,
   };
   const sentMessages = [];
   const pendingReplies = [];
   const finishedUpdates = new Set();
   const updateFinishWaiters = new Map();
+  const outboundUrls = [];
   const result = (rows = []) => ({ rows, rowCount: rows.length });
   const execute = async (statement, values = []) => {
     if (statement.includes("INSERT INTO leads (")) {
@@ -289,6 +292,32 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
       return database.conversationExists
         ? result([{ id: values[0], lead_id: database.leadId, customer_name: null }])
         : result();
+    }
+    if (statement.includes("SELECT c.id, c.control_mode, c.lead_id, c.channel")) {
+      return result([{
+        id: values[0],
+        control_mode: "ai",
+        lead_id: database.leadId,
+        channel: "telegram",
+        control_version: 1,
+        waiting_for_employee: false,
+        assigned_to: null,
+        assigned_to_name: null,
+        customer_name: "Customer",
+        phone: null,
+        property_name: null,
+        last_message: "Human Assistant",
+      }]);
+    }
+    if (statement.includes("UPDATE conversations") && statement.includes("SET control_mode = 'human'")) {
+      return result([{ mode: "human", version: 2, waiting_for_employee: true }]);
+    }
+    if (statement.includes("INSERT INTO notifications") && statement.includes("'customer_assistance'")) {
+      database.customerAssistanceNotifications += 1;
+      return result([{ id: "customer-assistance-notification" }]);
+    }
+    if (statement.includes("SELECT response_deadline_at")) {
+      return result([{ response_deadline_at: new Date().toISOString() }]);
     }
     if (statement.includes("SELECT COUNT(*)::int AS total")) return result([{ total: 1 }]);
     if (statement.includes("INSERT INTO conversations (")) {
@@ -364,6 +393,7 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     release() {},
   });
   globalThis.fetch = async (url, options) => {
+    outboundUrls.push(String(url));
     if (String(url).endsWith("/sendMessage")) {
       const body = JSON.parse(options.body);
       sentMessages.push(body);
@@ -414,13 +444,97 @@ test("Telegram webhook collects a name after /start and Hi", async () => {
     await withTimeout(finished, `webhook processing for ${text}`);
     return sent;
   };
+  const postMenuOption = async (updateId, messageId, option) => {
+    const reply = new Promise((resolve) => pendingReplies.push(resolve));
+    const finished = waitForUpdateFinished(updateId);
+    const response = await request(app)
+      .post("/api/webhooks/telegram")
+      .set("x-telegram-bot-api-secret-token", process.env.TELEGRAM_WEBHOOK_SECRET)
+      .send({
+        update_id: updateId,
+        callback_query: {
+          id: `callback-${updateId}`,
+          from: { id: 123456, first_name: "Customer" },
+          message: {
+            message_id: messageId,
+            chat: { id: 123456, type: "private" },
+          },
+          data: `haven:menu:${option}`,
+        },
+      });
+    assert.equal(response.status, 200);
+    const sent = await withTimeout(reply, `Telegram menu reply for ${option}`);
+    await withTimeout(finished, `menu processing for ${option}`);
+    return sent;
+  };
 
   try {
-    await postMessage(42010, 26, "/start");
-    await postMessage(42011, 27, "Hi");
-    const reply = await postMessage(42012, 28, "I'm Arjun");
-    assert.equal(reply.text, "Nice to meet you, Arjun! Are you looking to buy or sell a property?");
-    assert.equal(sentMessages.length, 3);
+    const menuReply = await postMessage(42100, 100, "/start");
+    const expectedButtons = [
+      "1. My Booking Details",
+      "2. New Property Booking",
+      "3. Update Existing Booking",
+      "4. Site Visit Information",
+      "5. Search Property",
+      "6. AI Property Recommendation",
+      "7. Reschedule Site Visit",
+      "8. Cancel Visit",
+      "9. Human Assistant",
+    ];
+    assert.deepEqual(
+      menuReply.reply_markup.inline_keyboard.flat().map(({ text }) => text),
+      expectedButtons,
+    );
+    for (const [updateId, text] of [[42101, "Hi"], [42102, "What is happening?"]]) {
+      const reply = await postMessage(updateId, updateId, text);
+      assert.equal(reply.text, menuReply.text);
+      assert.deepEqual(reply.reply_markup.inline_keyboard.flat().map(({ text: buttonText }) => buttonText), expectedButtons);
+    }
+
+    const expectedOptionReplies = [
+      /registered full name/i,
+      /couldn't find an available property/i,
+      /what would you like to update/i,
+      /what name should i use/i,
+      /tell me an area/i,
+      /what area, budget, property type/i,
+      /what name should i use/i,
+      /what name should i use/i,
+      /team member has been notified/i,
+    ];
+    for (let option = 1; option <= 9; option += 1) {
+      const startId = 42110 + option * 2;
+      await postMessage(startId, startId, "/start");
+      const reply = await postMenuOption(startId + 1, startId + 1, option);
+      assert.match(reply.text, expectedOptionReplies[option - 1], `menu option ${option}`);
+    }
+    assert.equal(database.customerAssistanceNotifications, 1);
+
+    const expectedCommands = [
+      ["/start", /choose an option below/i],
+      ["/booking", /registered full name/i],
+      ["/link", /generate a one-time telegram link code/i],
+      ["/unlink", /no linked employee account/i],
+      ["/employee", /requires a securely linked employee account/i],
+      ["/myconversations", /requires a securely linked employee account/i],
+      ["/takeover conversation-id", /requires a securely linked employee account/i],
+      ["/returnai conversation-id", /requires a securely linked employee account/i],
+      ["/mytasks", /requires a securely linked employee account/i],
+      ["/leads", /requires a securely linked employee account/i],
+      ["/followups", /requires a securely linked employee account/i],
+      ["/visits", /requires a securely linked employee account/i],
+      ["/myprofile", /requires a securely linked employee account/i],
+    ];
+    let commandUpdateId = 42200;
+    for (const [command, expectedReply] of expectedCommands) {
+      const reply = await postMessage(commandUpdateId, commandUpdateId, command);
+      assert.match(reply.text, expectedReply, command);
+      commandUpdateId += 1;
+    }
+    assert.equal(
+      outboundUrls.some((url) => url.includes("/api/integrations/channels/telegram")),
+      false,
+    );
   } finally {
     pool.query = originalQuery;
     pool.connect = originalConnect;

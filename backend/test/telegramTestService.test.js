@@ -10,6 +10,7 @@ const {
   enrollTelegramTestSession,
   processTelegramTestMessage,
 } = await import("../src/services/telegramTestService.js");
+const { telegramMainMenuWelcome } = await import("../src/services/telegramConversationService.js");
 
 class FakeDatabase {
   constructor() {
@@ -218,7 +219,7 @@ test("Telegram test enrollment is private, one-use, and rejects production ident
   );
 });
 
-test("isolated Telegram messages persist AI results, failures, and duplicate protection", async () => {
+test("isolated Telegram messages persist local menu replies without calling an AI agent", async () => {
   const database = new FakeDatabase();
   const created = await createTelegramTestSession({
     createdBy: "3a0d4f82-011b-4bfc-aea1-74b50e1f3a5b",
@@ -239,15 +240,13 @@ test("isolated Telegram messages persist AI results, failures, and duplicate pro
     "My name is SRK",
     {
       database,
-      runAgent: async ({ session_id, messages }) => {
+      runAgent: async () => {
         agentCalls += 1;
-        assert.equal(session_id, created.id);
-        assert.deepEqual(messages, [{ role: "customer", content: "My name is SRK" }]);
-        return "Nice to meet you, SRK.";
+        throw new Error("Telegram test messages must not reach an AI agent.");
       },
     },
   );
-  assert.deepEqual(complete, { status: "completed", response: "Nice to meet you, SRK." });
+  assert.deepEqual(complete, { status: "completed", response: telegramMainMenuWelcome });
 
   const duplicate = await processTelegramTestMessage(created.id, "update-1", "My name is SRK", {
     database,
@@ -257,23 +256,22 @@ test("isolated Telegram messages persist AI results, failures, and duplicate pro
     },
   });
   assert.equal(duplicate.status, "duplicate");
-  assert.equal(duplicate.response, "Nice to meet you, SRK.");
-  assert.equal(agentCalls, 1);
+  assert.equal(duplicate.response, telegramMainMenuWelcome);
 
-  const failed = await processTelegramTestMessage(created.id, "update-2", "Show properties", {
+  const secondReply = await processTelegramTestMessage(created.id, "update-2", "Show properties", {
     database,
     runAgent: async () => {
-      const error = new Error("Gemini failed.");
-      error.code = "GEMINI_TEST_FAILED";
-      throw error;
+      agentCalls += 1;
+      throw new Error("Telegram test messages must not reach an AI agent.");
     },
   });
-  assert.deepEqual(failed, { status: "failed", error_code: "GEMINI_TEST_FAILED" });
+  assert.deepEqual(secondReply, { status: "completed", response: telegramMainMenuWelcome });
+  assert.equal(agentCalls, 0);
   assert.deepEqual(
     database.updates.map(({ status, error_code }) => ({ status, error_code })),
     [
       { status: "completed", error_code: null },
-      { status: "failed", error_code: "GEMINI_TEST_FAILED" },
+      { status: "completed", error_code: null },
     ],
   );
   assert.equal(
@@ -282,7 +280,7 @@ test("isolated Telegram messages persist AI results, failures, and duplicate pro
   );
 });
 
-test("expired Telegram test sessions do not invoke the Agent", async () => {
+test("expired Telegram test sessions do not produce menu replies", async () => {
   const database = new FakeDatabase();
   const created = await createTelegramTestSession({
     createdBy: "3a0d4f82-011b-4bfc-aea1-74b50e1f3a5b",

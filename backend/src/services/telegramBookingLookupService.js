@@ -125,13 +125,14 @@ const FIND_BOOKING_DETAILS_SQL = `
          COALESCE(p.city, v.property_snapshot->>'city', '') AS property_city,
          v.starts_at AS site_visit_starts_at,
          v.timezone AS site_visit_timezone,
-         assigned.display_name AS assigned_employee_name,
-         assigned.email AS assigned_employee_email
+         COALESCE(visit_assigned.display_name, lead_assigned.display_name) AS assigned_employee_name,
+         COALESCE(visit_assigned.email, lead_assigned.email) AS assigned_employee_email
   FROM site_visits v
   JOIN leads l ON l.id = v.lead_id
   LEFT JOIN customers c ON c.id = l.customer_id
   LEFT JOIN properties p ON p.id = v.property_id
-  LEFT JOIN users assigned ON assigned.id = v.assigned_to
+  LEFT JOIN users visit_assigned ON visit_assigned.id = v.assigned_to
+  LEFT JOIN users lead_assigned ON lead_assigned.id = l.assigned_to
   LEFT JOIN LATERAL (
     SELECT r.id, r.status, r.created_at, r.reservation_date
     FROM property_reservations r
@@ -173,20 +174,22 @@ const FIND_BOOKING_DETAILS_SQL = `
          COALESCE(p.city, '') AS property_city,
          visit.starts_at AS site_visit_starts_at,
          visit.timezone AS site_visit_timezone,
-         NULL::text AS assigned_employee_name,
-         NULL::text AS assigned_employee_email
+         COALESCE(visit_assigned.display_name, lead_assigned.display_name) AS assigned_employee_name,
+         COALESCE(visit_assigned.email, lead_assigned.email) AS assigned_employee_email
   FROM property_reservations r
   JOIN leads l ON l.id = r.lead_id
   LEFT JOIN customers c ON c.id = l.customer_id
   JOIN properties p ON p.id = r.property_id
   LEFT JOIN LATERAL (
-    SELECT v.starts_at, v.timezone
+    SELECT v.starts_at, v.timezone, v.assigned_to
     FROM deals d
     JOIN site_visits v ON v.id = d.site_visit_id
     WHERE d.reservation_id = r.id
     ORDER BY v.created_at DESC
     LIMIT 1
   ) visit ON TRUE
+  LEFT JOIN users visit_assigned ON visit_assigned.id = visit.assigned_to
+  LEFT JOIN users lead_assigned ON lead_assigned.id = l.assigned_to
   WHERE (($1::uuid IS NOT NULL AND l.customer_id = $1)
       OR ($1::uuid IS NULL AND l.id = $2))
     AND r.status IN ('Pending', 'Reserved', 'Payment Pending', 'Confirmed', 'Cancelled')
@@ -221,13 +224,14 @@ const FIND_BOOKING_DETAILS_SQL = `
          COALESCE(p.city, d.property_city, '') AS property_city,
          visit.starts_at AS site_visit_starts_at,
          visit.timezone AS site_visit_timezone,
-         NULL::text AS assigned_employee_name,
-         NULL::text AS assigned_employee_email
+         lead_assigned.display_name AS assigned_employee_name,
+         lead_assigned.email AS assigned_employee_email
   FROM deals d
   JOIN leads l ON l.id = d.lead_id
   LEFT JOIN customers c ON c.id = l.customer_id
   LEFT JOIN properties p ON p.id = d.property_id
   LEFT JOIN site_visits visit ON visit.id = d.site_visit_id
+  LEFT JOIN users lead_assigned ON lead_assigned.id = l.assigned_to
   WHERE (($1::uuid IS NOT NULL AND l.customer_id = $1)
       OR ($1::uuid IS NULL AND l.id = $2))
     AND d.archived_at IS NULL
@@ -302,10 +306,14 @@ function lockedUntil(lookup, now) {
 function formatBookingDetails(rows) {
   const lines = ["My Booking Details", "Verification: Successful"];
   for (const [index, row] of rows.entries()) {
-    const location = [
-      row.property_address,
-      [row.property_location, row.property_city].filter(Boolean).join(", "),
-    ].filter(Boolean).join(" | ");
+    const locality = [row.property_location, row.property_city].filter(Boolean).join(", ");
+    const address = row.property_address || locality;
+    const mapQuery = row.property_address
+      ? [row.property_address, row.property_city].filter(Boolean).join(", ")
+      : locality;
+    const mapUrl = mapQuery
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapQuery)}`
+      : null;
     const visit = row.site_visit_starts_at
       ? `${formatDate(row.site_visit_starts_at, row.site_visit_timezone, { day: "numeric", month: "short", year: "numeric" })}, ${formatDate(row.site_visit_starts_at, row.site_visit_timezone, { hour: "numeric", minute: "2-digit" })}`
       : "Not scheduled";
@@ -319,7 +327,9 @@ function formatBookingDetails(rows) {
       `${index + 1}. Booking ID: ${oneLine(row.booking_reference)}`,
       `Property: ${oneLine(row.property_name)}`,
       `Property Type: ${oneLine(row.property_type)}`,
-      `Location: ${oneLine(location)}`,
+      `Property Address: ${oneLine(address)}`,
+      `Location: ${oneLine(locality)}`,
+      ...(mapUrl ? [`Google Maps: ${mapUrl}`] : []),
       ...(bedrooms === null || bedrooms === undefined ? [] : [`Bedrooms: ${bedrooms}`]),
       ...(row.bathrooms === null || row.bathrooms === undefined ? [] : [`Bathrooms: ${row.bathrooms}`]),
       ...(price ? [`Price: ${price}`] : []),
