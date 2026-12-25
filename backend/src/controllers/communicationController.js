@@ -827,9 +827,7 @@ async function processInbound({
   const generatedTelegramReply = typeof generatedReplyResult === "string"
     ? generatedReplyResult
     : generatedReplyResult?.reply || null;
-  const directReplyMarkup = channel === "telegram"
-    ? telegramReplyMarkup || { remove_keyboard: true }
-    : generatedReplyResult?.replyMarkup || telegramReplyMarkup;
+  const directReplyMarkup = generatedReplyResult?.replyMarkup || telegramReplyMarkup;
   if (generatedReplyResult && typeof generatedReplyResult === "object") {
     if (generatedReplyResult.requirements) {
       payload.enquiry.requirements = generatedReplyResult.requirements;
@@ -988,45 +986,6 @@ async function processInbound({
       message_id: responseMessageId,
     };
   }
-  if (
-    channel === "telegram"
-    && ["human", "waiting"].includes(agent.control)
-    && typeof agent.message === "string"
-    && agent.message
-  ) {
-    if (typeof agent.message_id !== "string" || !agent.message_id) {
-      throw new HttpError(502, "The AI agent returned an invalid handoff message identifier.", "AI_AGENT_RESPONSE_INVALID");
-    }
-    await syncConversation(conversationId, {
-      ...payload,
-      enquiry: { ...payload.enquiry, summary: agent.message.slice(0, 2000) },
-      messages: [{
-        id: agent.message_id,
-        role: "assistant",
-        sender_name: "HAVEN Real Estate",
-        content: agent.message.slice(0, 4000),
-        channel,
-        occurred_at: new Date().toISOString(),
-      }],
-    });
-    const reply = await pool.query(
-      `SELECT id, content FROM chat_messages
-       WHERE conversation_id = $1 AND external_id = $2 AND role = 'assistant'`,
-      [conversationId, agent.message_id],
-    );
-    if (!reply.rowCount) {
-      throw new HttpError(502, "The HAVEN handoff message was not persisted.", "AI_AGENT_RESPONSE_NOT_PERSISTED");
-    }
-    await sendChannelMessage(conversationId, reply.rows[0].id, reply.rows[0].content, {
-      replyMarkup: { remove_keyboard: true },
-    });
-    onReplySent?.();
-    return {
-      conversation_id: conversationId,
-      control: agent.control,
-      message_id: reply.rows[0].id,
-    };
-  }
   if (agent.control === "ai" && agent.message) {
     const control = await pool.query(
       `SELECT control_mode, control_version, waiting_for_employee
@@ -1080,8 +1039,8 @@ async function processInbound({
       reply.rows[0].id,
       reply.rows[0].content,
       {
-        replyMarkup: channel === "telegram" ? { remove_keyboard: true } : agent.reply_markup,
-        propertyImages: channel === "telegram" ? [] : agent.property_images,
+        replyMarkup: agent.reply_markup,
+        propertyImages: agent.property_images,
       },
       synced.control?.version,
     );
@@ -1650,81 +1609,6 @@ export async function postTelegramWebhook(request, response) {
       && from.id !== undefined
       && from.id !== null
       && String(incoming.chat.id) === String(from.id);
-    const isPrivateChat = isPrivateTelegramChat;
-    const employeeCommandNames = new Set([
-      "/help",
-      "/employee",
-      "/myconversations",
-      "/takeover",
-      "/returnai",
-      "/mytasks",
-      "/leads",
-      "/followups",
-      "/visits",
-      "/myprofile",
-      "/human",
-      "/agent",
-      "/status",
-    ]);
-    const linkedEmployee = parsedCommand && isPrivateTelegramChat
-      ? await getLinkedTelegramEmployee(chatId, telegramUserId)
-      : null;
-    const isEmployeeCommand = Boolean(
-      linkedEmployee
-      && parsedCommand
-      && (employeeCommandNames.has(parsedCommand.name) || parsedCommand.name === "/followup"),
-    );
-    const isBookingLookupStep = String(storedTelegramState.pendingAction || "")
-      .startsWith("booking_lookup_");
-    if (callbackQuery) {
-      await completeTelegramConversationReply({
-        reply: "Please continue by sending a message in the chat.",
-        state: storedTelegramState,
-        originalRequirements: storedRequirements,
-        replyMarkup: { remove_keyboard: true },
-      });
-      return;
-    }
-    if (
-      parsedCommand?.name === "/start"
-      || (!callbackQuery && !parsedCommand && !isBookingLookupStep)
-    ) {
-      telegramCommandInbound.message = parsedCommand?.name === "/start"
-        ? "/start"
-        : text || `Received ${attachmentEntry.type} attachment`;
-      const aiState = {
-        ...storedTelegramState,
-        pendingAction: null,
-        pendingActionRetries: 0,
-        updated_at: new Date().toISOString(),
-      };
-      console.info("[TELEGRAM] Customer update routed to HAVEN.", {
-        updateId,
-        chatId: maskTelegramChatId(chatId),
-        handler: "haven_ai_agent",
-      });
-      await completeTelegramConversationReply({
-        state: aiState,
-        originalRequirements: storedRequirements,
-        replyMarkup: { remove_keyboard: true },
-      });
-      return;
-    }
-    if (
-      parsedCommand
-      && parsedCommand.name !== "/booking"
-      && parsedCommand.name !== "/link"
-      && parsedCommand.name !== "/unlink"
-      && !isEmployeeCommand
-    ) {
-      await completeTelegramConversationReply({
-        reply: "Please send your property question or request in a message. For booking status, use /booking.",
-        state: storedTelegramState,
-        originalRequirements: storedRequirements,
-        replyMarkup: { remove_keyboard: true },
-      });
-      return;
-    }
     if (parsedCommand?.name === "/cancel") {
       if (!parsedCommand.arguments && storedTelegramState.pendingAction?.startsWith("booking_lookup_")) {
         const cancelled = await advanceTelegramBookingLookup({
@@ -2073,6 +1957,25 @@ export async function postTelegramWebhook(request, response) {
       return;
     }
 
+    const employeeCommandNames = new Set([
+      "/help",
+      "/employee",
+      "/myconversations",
+      "/takeover",
+      "/returnai",
+      "/mytasks",
+      "/leads",
+      "/followups",
+      "/visits",
+      "/myprofile",
+    ]);
+    const isPrivateChat = incoming.chat.type === "private"
+      && from.id !== undefined
+      && from.id !== null
+      && String(incoming.chat.id) === String(from.id);
+    const linkedEmployee = isPrivateChat
+      ? await getLinkedTelegramEmployee(chatId, telegramUserId)
+      : null;
     const rawParsedCommand = parseTelegramCommand(rawText);
     if (linkedEmployee || isTelegramEmployeeLinkCodeCommand(rawParsedCommand, linkedEmployee, isPrivateChat)) {
       parsedCommand = rawParsedCommand;
@@ -2524,15 +2427,7 @@ export async function postTelegramWebhook(request, response) {
     respondWebhookIfPending(response, 200, { success: true, data: result });
   } catch (error) {
     if (!replySentForUpdate) {
-      const aiUnavailable = [
-        "AI_AGENT_NOT_CONFIGURED",
-        "AI_AGENT_URL_INVALID",
-        "AI_AGENT_REQUEST_FAILED",
-        "AI_AGENT_UNAVAILABLE",
-      ].includes(error?.code);
-      const fallbackText = aiUnavailable
-        ? "The HAVEN assistant is temporarily unavailable. Please try again shortly."
-        : "Sorry, I couldn't process that message. Please try again shortly.";
+      const fallbackText = "Sorry, something went wrong while processing that step. Please try the same reply again. Send /cancel to stop.";
       const fallbackMessageId = `telegram:fallback:${updateId}`;
       const fallbackRequirements = buildTelegramFallbackRequirements(
         storedRequirementsForFailure,
@@ -2551,7 +2446,7 @@ export async function postTelegramWebhook(request, response) {
         messages: [{
           id: fallbackMessageId,
           role: "assistant",
-          sender_name: "HAVEN Real Estate",
+          sender_name: "ShinecoreX Properties",
           content: fallbackText,
           channel: "telegram",
           occurred_at: new Date().toISOString(),

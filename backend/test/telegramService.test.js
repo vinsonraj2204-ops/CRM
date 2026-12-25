@@ -167,18 +167,17 @@ test("Telegram webhook registration sets the configured endpoint and verifies Te
     assert.deepEqual(requests[1].body.commands, telegramBotCommands);
     assert.deepEqual(telegramBotCommands.map(({ command }) => command), [
       "start",
-      "booking",
-      "link",
-      "unlink",
-      "employee",
-      "myconversations",
-      "takeover",
-      "returnai",
-      "mytasks",
-      "leads",
-      "followups",
+      "menu",
+      "help",
+      "bookings",
+      "book",
+      "update",
       "visits",
-      "myprofile",
+      "properties",
+      "recommend",
+      "reschedule",
+      "cancel",
+      "human",
     ]);
   } finally {
     globalThis.fetch = originalFetch;

@@ -77,10 +77,7 @@ export async function syncConversation(conversationId, payload, { database = poo
        FOR UPDATE OF c`,
       [conversationId],
     );
-    const rawIncomingName = typeof payload.customer.name === "string" ? payload.customer.name.trim() : "";
-    const incomingName = rawIncomingName.length >= 2 && rawIncomingName.length <= 160
-      ? rawIncomingName
-      : "";
+    const incomingName = typeof payload.customer.name === "string" ? payload.customer.name.trim() : "";
     const genericNames = new Set(["", "new customer", "customer inquiry", "customer enquiry", "anonymous", "anonymous customer", "name not provided"]);
     const priorName = priorConversation.rowCount ? String(priorConversation.rows[0].customer_name || "").trim() : "";
     let legacySharedLead = false;
@@ -103,7 +100,7 @@ export async function syncConversation(conversationId, payload, { database = poo
         )
       );
     const leadData = {
-      customer_name: incomingName || null,
+      customer_name: payload.customer.name,
       phone: payload.customer.phone,
       email: payload.customer.email || null,
       property_id: linkedPropertyId,
