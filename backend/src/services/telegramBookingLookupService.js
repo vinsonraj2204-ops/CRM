@@ -726,6 +726,15 @@ export async function advanceTelegramBookingLookup({
     }
     const result = await database.query(FIND_BOOKING_CUSTOMERS_SQL, [escapedName]);
     const candidates = result.rows.filter((row) => getRegisteredPhones(row).length > 0);
+    const customerKeys = new Set();
+    const distinctCustomers = candidates.filter((candidate) => {
+      const key = candidate.customer_id
+        ? `customer:${candidate.customer_id}`
+        : `lead:${candidate.lead_id}`;
+      if (customerKeys.has(key)) return false;
+      customerKeys.add(key);
+      return true;
+    });
     logBookingLookup("CRM customer verification candidates loaded.", {
       chatId,
       currentStep: action,
@@ -763,20 +772,20 @@ export async function advanceTelegramBookingLookup({
     }
     const nextLookup = {
       ...lookup,
-      candidateLeadIds: candidates.map((candidate) => candidate.lead_id),
-      candidateLabels: candidates.map((candidate) => (
+      candidateLeadIds: distinctCustomers.map((candidate) => candidate.lead_id),
+      candidateLabels: distinctCustomers.map((candidate) => (
         `${oneLine(candidate.customer_name, "CRM customer")} — ${oneLine(candidate.record_type, "CRM record")}`
       )),
-      candidateCustomerIds: candidates.map((candidate) => candidate.customer_id || null),
-      selectedLeadId: candidates.length === 1 ? candidates[0].lead_id : null,
-      selectedCustomerId: candidates.length === 1 ? candidates[0].customer_id || null : null,
+      candidateCustomerIds: distinctCustomers.map((candidate) => candidate.customer_id || null),
+      selectedLeadId: distinctCustomers.length === 1 ? distinctCustomers[0].lead_id : null,
+      selectedCustomerId: distinctCustomers.length === 1 ? distinctCustomers[0].customer_id || null : null,
       attempts: 0,
       bookingOptions: [],
       lockedUntil: null,
       phoneVerified: false,
       verificationVersion: 3,
     };
-    if (candidates.length > 1) {
+    if (distinctCustomers.length > 1) {
       return {
         state: createLookupState(currentState, "booking_lookup_select", nextLookup, now),
         reply: [
@@ -1017,7 +1026,7 @@ export async function advanceTelegramBookingLookup({
           customer_id: lookup.selectedCustomerId,
           customer_name: booking.customer_name,
         },
-        bookingRows: [booking],
+        bookingRows: bookingResult.rows,
         lookup,
         currentState,
         identityMetadata,

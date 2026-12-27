@@ -319,6 +319,11 @@ test("Telegram webhook serves its menu and employee command list without calling
     if (statement.includes("SELECT response_deadline_at")) {
       return result([{ response_deadline_at: new Date().toISOString() }]);
     }
+    if (statement.includes("SELECT value FROM (")) {
+      return result([{ value: "Porur" }, { value: "Chennai" }]);
+    }
+    if (statement.includes("SELECT DISTINCT location")) return result([{ location: "Porur" }]);
+    if (statement.includes("SELECT DISTINCT city")) return result([{ city: "Chennai" }]);
     if (statement.includes("SELECT COUNT(*)::int AS total")) return result([{ total: 1 }]);
     if (statement.includes("INSERT INTO conversations (")) {
       database.conversationExists = true;
@@ -485,7 +490,11 @@ test("Telegram webhook serves its menu and employee command list without calling
       menuReply.reply_markup.inline_keyboard.flat().map(({ text }) => text),
       expectedButtons,
     );
-    for (const [updateId, text] of [[42101, "Hi"], [42102, "What is happening?"]]) {
+    for (const [updateId, text] of [
+      [42101, "Hi"],
+      [42102, "What is happening?"],
+      [42103, "I'm Arjun"],
+    ]) {
       const reply = await postMessage(updateId, updateId, text);
       assert.equal(reply.text, menuReply.text);
       assert.deepEqual(reply.reply_markup.inline_keyboard.flat().map(({ text: buttonText }) => buttonText), expectedButtons);
@@ -509,6 +518,28 @@ test("Telegram webhook serves its menu and employee command list without calling
       assert.match(reply.text, expectedOptionReplies[option - 1], `menu option ${option}`);
     }
     assert.equal(database.customerAssistanceNotifications, 1);
+
+    await postMenuOption(42140, 42140, 5);
+    const searchResult = await postMessage(42141, 42141, "Porur");
+    assert.match(searchResult.text, /No available CRM properties matched/i);
+    assert.equal(database.requirements.telegram_search_state.searchPrompt, false);
+    const personAfterSearch = await postMessage(42142, 42142, "Can you connect with your colleague");
+    assert.match(personAfterSearch.text, /team member has been notified/i);
+
+    for (const [updateId, message] of [
+      [42143, "talk to someone"],
+      [42144, "connect me to an agent"],
+      [42145, "call your team"],
+    ]) {
+      const reply = await postMessage(updateId, updateId, message);
+      assert.match(reply.text, /team member has been notified/i, message);
+    }
+    await postMessage(42146, 42146, "/start");
+    const updatePrompt = await postMenuOption(42147, 42147, 3);
+    assert.match(updatePrompt.text, /what would you like to update/i);
+    const handoffDuringUpdate = await postMessage(42148, 42148, "talk to someone");
+    assert.match(handoffDuringUpdate.text, /team member has been notified/i);
+    assert.equal(database.customerAssistanceNotifications, 6);
 
     const expectedCommands = [
       ["/start", /choose an option below/i],

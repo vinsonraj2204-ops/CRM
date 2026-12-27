@@ -54,6 +54,7 @@ function databaseWith({
   candidates = [],
   selectedCustomers = candidates,
   bookings = [],
+  allBookings = false,
 } = {}) {
   return withTelegramVerificationLimits({
     async query(statement, values = []) {
@@ -65,7 +66,9 @@ function databaseWith({
         assert.match(statement, /COALESCE\(visit_assigned\.display_name, lead_assigned\.display_name\)/);
         assert.match(statement, /COALESCE\(visit_assigned\.email, lead_assigned\.email\)/);
         return {
-          rows: bookings.filter((row) => !row.lead_id || row.lead_id === values[1]),
+          rows: allBookings
+            ? bookings
+            : bookings.filter((row) => !row.lead_id || row.lead_id === values[1]),
         };
       }
       if (statement.includes("SELECT DISTINCT l.id::text AS lead_id")) {
@@ -157,6 +160,39 @@ test("similar CRM names require record selection before full-phone verification"
       { ...booking, booking_reference: "SV-FIRST", property_name: "Private First Property" },
       { ...booking, lead_id: secondLeadId, booking_reference: "SV-SECOND", property_name: "Selected Property" },
     ],
+  });
+
+  test("leads belonging to one CRM customer are one lookup candidate and all their bookings are shown", async () => {
+    const siblingLeadId = "33c4c6a9-9b15-4f2e-bec0-3bd85af7727e";
+    const firstLead = { ...customer, record_type: "Customer record" };
+    const siblingLead = {
+      ...customer,
+      lead_id: siblingLeadId,
+      record_type: "Customer record",
+    };
+    const siblingBooking = {
+      ...booking,
+      lead_id: siblingLeadId,
+      booking_reference: "SV-SIBLING",
+      property_name: "Anna Nagar Homes",
+    };
+    const database = databaseWith({
+      candidates: [firstLead, siblingLead],
+      selectedCustomers: [firstLead, siblingLead],
+      bookings: [booking, siblingBooking],
+      allBookings: true,
+    });
+
+    const named = await enterName(startTelegramBookingLookup({}, now).state, database);
+    assert.equal(named.state.pendingAction, "booking_lookup_phone");
+    assert.deepEqual(named.state.bookingLookup.candidateLeadIds, [leadId]);
+    assert.equal(named.state.bookingLookup.selectedCustomerId, customer.customer_id);
+
+    const phone = await enterPhone(named.state, database);
+    const verified = await enterBookingId(phone.state, database, booking.booking_reference);
+    assert.equal(verified.state.pendingAction, "booking_lookup_done");
+    assert.match(verified.reply, /Property: Porur Heights/);
+    assert.match(verified.reply, /Property: Anna Nagar Homes/);
   });
   const matches = await enterName(startTelegramBookingLookup({}, now).state, database);
   assert.equal(matches.state.pendingAction, "booking_lookup_select");
@@ -459,8 +495,8 @@ test("invalid and unowned Booking IDs disclose no booking details and allow a co
 
   const verified = await enterBookingId(unowned.state, database, "SV-SECOND");
   assert.equal(verified.state.pendingAction, "booking_lookup_done");
+  assert.match(verified.reply, /Booking ID: SV-FIRST[\s\S]*Property: First property/);
   assert.match(verified.reply, /Booking ID: SV-SECOND[\s\S]*Property: Second property/);
-  assert.doesNotMatch(verified.reply, /First property/);
 });
 
 test("a database timeout during Booking ID validation does not consume verification attempts", async () => {

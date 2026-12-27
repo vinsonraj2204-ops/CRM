@@ -2194,16 +2194,35 @@ export async function postTelegramWebhook(request, response) {
       });
       return;
     }
-    const isPropertySearch = messageIntent.intent === "property_search" && !isPropertyLookupCommand;
+    const searchPromptActive = storedTelegramState.searchPrompt === true
+      || Boolean(parsedCommand && ["/properties", "/search", "/location", "/budget"].includes(parsedCommand.name));
+    const explicitSearchRequest = /\b(?:property|properties|home|homes|house|houses|flat|flats|apartment|apartments|villa|villas|plot|plots|bhk|bedrooms?|search|find|show|browse|looking for|recommend)\b/i.test(text);
+    const isPropertySearch = messageIntent.intent === "property_search"
+      && !isPropertyLookupCommand
+      && (searchPromptActive || explicitSearchRequest);
     const isDirectNaturalIntent = !parsedCommand
       && ["greeting", "other", "property_search"].includes(messageIntent.intent);
-    const shouldResolveSearchState = isBookingLookupStart
-      || isPropertySearch
-      || isResetRequest
-      || messageIntent.intent === "greeting";
     let resolvedSearch = null;
     let directReply;
     let telegramReplyFactory;
+    if (!parsedCommand && !callbackQuery && !isPropertySearch) {
+      const menuState = {
+        ...storedTelegramState,
+        pendingAction: "telegram_main_menu",
+        pendingActionRetries: 0,
+        searchPrompt: false,
+        updated_at: new Date().toISOString(),
+      };
+      directReply = telegramMainMenuWelcome;
+      startReplyMarkup = getTelegramMainMenuReplyMarkup();
+      storedRequirements.telegram_search_state = menuState;
+      telegramStateForFailure = menuState;
+      currentTelegramStep = "telegram_main_menu";
+    }
+    const shouldResolveSearchState = isBookingLookupStart
+      || isPropertySearch
+      || isResetRequest
+      || (messageIntent.intent === "greeting" && !directReply);
     if (shouldResolveSearchState) {
       const currentState = storedRequirements.telegram_search_state;
       if (currentState && typeof currentState === "object" && !isResetRequest && !startCommand.isStart) {
@@ -2295,6 +2314,7 @@ export async function postTelegramWebhook(request, response) {
         extractedFilters,
         storedState: storedRequirements.telegram_search_state,
       });
+      if (searchPromptActive) resolvedSearch.state.searchPrompt = true;
       if (isBookingLookupStart && canLinkCustomerAccount) {
         const bookingLookupStart = startTelegramBookingLookup({
           ...resolvedSearch.state,
@@ -2354,6 +2374,7 @@ export async function postTelegramWebhook(request, response) {
           directReply = "Send /budget followed by your maximum budget, for example /budget 80 lakh or /budget 1.5 crore.";
         } else if (!shouldSearchTelegramProperties(searchIntent, filters, browseAll)) {
           directReply = formatTelegramPromptReply("property_search", filters);
+          resolvedSearch.state.searchPrompt = true;
         } else {
           telegramReplyFactory = async () => {
             const outsideCity = await getUnsupportedListedCity(filters.location);
@@ -2368,6 +2389,7 @@ export async function postTelegramWebhook(request, response) {
             const committedState = {
               ...resolvedSearch.state,
               filters,
+              searchPrompt: false,
               lastGoodFilters: { ...filters },
               lastProperties: searchResult.properties.map((property) => ({
                 id: property.id,

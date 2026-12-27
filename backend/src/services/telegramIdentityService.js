@@ -421,6 +421,48 @@ export async function verifyTelegramCustomerPhone({
         await client.query("COMMIT");
         return { status: "existing_unverified" };
       }
+      const existingLeadResult = await client.query(
+        `SELECT id AS lead_id, customer_id, customer_name, phone, email
+         FROM leads
+         WHERE customer_id = $1
+            OR (
+              customer_id IS NULL
+              AND NULLIF(BTRIM($2), '') IS NOT NULL
+              AND LOWER(REGEXP_REPLACE(BTRIM(COALESCE(customer_name, '')), '[[:space:]]+', ' ', 'g'))
+                = LOWER(REGEXP_REPLACE(BTRIM($2), '[[:space:]]+', ' ', 'g'))
+            )
+         ORDER BY (customer_id = $1) DESC, created_at ASC
+         LIMIT 1
+         FOR UPDATE`,
+        [matchedCustomer.id, customerName || matchedCustomer.full_name || ""],
+      );
+      const existingLead = existingLeadResult.rows[0];
+      if (existingLead) {
+        if (!existingLead.customer_id) {
+          await client.query(
+            "UPDATE leads SET customer_id = $2, updated_at = NOW() WHERE id = $1 AND customer_id IS NULL",
+            [existingLead.lead_id, matchedCustomer.id],
+          );
+        }
+        await attachTelegramIdentity({
+          client,
+          chatId,
+          conversationId,
+          leadId: existingLead.lead_id,
+          identityMetadata,
+          linkedVia,
+          now,
+          customerName: existingLead.customer_name,
+        });
+        await client.query("COMMIT");
+        return {
+          status: "linked",
+          lead_id: existingLead.lead_id,
+          customer_name: existingLead.customer_name || matchedCustomer.full_name,
+          phone: e164Phone,
+          email: existingLead.email || matchedCustomer.email,
+        };
+      }
       const leadId = randomUUID();
       const name = customerName || matchedCustomer.full_name || "Name not provided";
       const inserted = await client.query(

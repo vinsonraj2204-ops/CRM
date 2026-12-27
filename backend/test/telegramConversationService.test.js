@@ -177,6 +177,14 @@ test("natural-language menu intents route to the existing Telegram workflows", a
   assert.equal(parseTelegramGlobalIntent("/menu@ShinecoreBot"), null);
   assert.equal(parseTelegramGlobalIntent("Hi"), null);
   assert.equal(parseTelegramGlobalIntent("How are you?"), null);
+  for (const message of [
+    "Can you connect with your colleague",
+    "talk to someone",
+    "connect me to an agent",
+    "call your team",
+  ]) {
+    assert.equal(parseTelegramGlobalIntent(message), "human_assistant", message);
+  }
 
   const bookings = await handleTelegramGlobalIntent({
     intent: "my_bookings",
@@ -193,7 +201,132 @@ test("natural-language menu intents route to the existing Telegram workflows", a
     state: {},
   });
   assert.equal(search.state.pendingAction, null);
+  assert.equal(search.state.searchPrompt, true);
   assert.match(search.reply, /CRM inventory/);
+});
+
+test("site visit menu actions verify identity and distinguish view from cancellation", async () => {
+  for (const [intent, expectedAction] of [
+    ["site_visit_info", "site_visit_view"],
+    ["cancel_visit", "site_visit_cancel"],
+  ]) {
+    const result = await handleTelegramGlobalIntent({
+      intent,
+      chatId,
+      state: {},
+    });
+    assert.equal(result.state.pendingAction, "ask_name", intent);
+    assert.equal(result.state.pendingAfterVerification, expectedAction, intent);
+    assert.equal(result.state.pendingAfterVerificationArguments, "", intent);
+    assert.match(result.reply, /What name should I use/i, intent);
+  }
+});
+
+test("verified Site Visit Information shows visits instead of entering cancellation", async () => {
+  const visit = {
+    id: "visit-one",
+    lead_id: leadId,
+    starts_at: "2026-12-20T05:00:00.000Z",
+    timezone: "Asia/Kolkata",
+    status: "Confirmed",
+    property_name: "Porur Heights",
+    property_location: "Porur",
+    reference: "SV-123456789ABC",
+  };
+  const database = withTelegramVerificationLimits({
+    async query(statement) {
+      if (statement.includes("SELECT l.id, l.customer_name,")) {
+        return { rowCount: 1, rows: [{ id: leadId, customer_name: "Rajesh Kumar", phone: "+919876543210" }] };
+      }
+      if (statement.includes("SELECT l.id AS lead_id, l.customer_id, l.customer_name,")) {
+        return { rowCount: 1, rows: [{ lead_id: leadId, customer_id: "customer-one", customer_name: "Rajesh Kumar", phone: "+919876543210" }] };
+      }
+      if (statement.includes("FROM site_visits v")) return { rowCount: 1, rows: [visit] };
+      throw new Error("Unexpected Site Visit Information verification query.");
+    },
+  });
+  const result = await advanceTelegramPendingAction({
+    chatId,
+    conversationId,
+    message: "+919876543210",
+    state: {
+      pendingAction: "verify_phone_last4",
+      pendingAfterVerification: "site_visit_view",
+      verificationCandidateLeadIds: [leadId],
+      verificationAttempts: 0,
+    },
+    database,
+    linkIdentity: async () => {},
+    now: fixedNow,
+  });
+  assert.match(result.reply, /Your site visits/);
+  assert.match(result.reply, /Porur Heights/);
+  assert.equal(result.state.pendingAction, null);
+  assert.equal(result.state.pendingAfterVerification, null);
+});
+
+test("Cancel Visit treats the menu placeholder as no reference", async () => {
+  const result = await handleTelegramBookingCommand({
+    command: "/cancel",
+    argumentsText: "visit",
+    chatId,
+    state: {},
+  });
+  assert.equal(result.state.pendingAction, "ask_name");
+  assert.equal(result.state.pendingAfterVerification, "site_visit_cancel");
+  assert.equal(result.state.pendingAfterVerificationArguments, "");
+  assert.match(result.reply, /What name should I use/i);
+});
+
+test("verified Cancel Visit confirms one visit and asks the customer to choose among several", async () => {
+  const activeUntil = new Date(Date.now() + 60_000).toISOString();
+  const visits = [
+    { id: "visit-one", reference: "SV-ONE", property_name: "Porur Heights", status: "Confirmed" },
+    { id: "visit-two", reference: "SV-TWO", property_name: "Anna Nagar Homes", status: "Pending" },
+  ];
+  const database = {
+    async query(statement) {
+      if (statement.includes("SELECT l.id AS lead_id, l.customer_id, l.customer_name,")) {
+        return {
+          rowCount: 1,
+          rows: [{ lead_id: leadId, customer_id: "customer-one", customer_name: "Rajesh Kumar", phone: "+919876543210" }],
+        };
+      }
+      if (statement.includes("FROM site_visits v")) return { rowCount: visits.length, rows: visits };
+      throw new Error("Unexpected Telegram cancellation lookup query.");
+    },
+  };
+  const result = await handleTelegramBookingCommand({
+    command: "/cancel",
+    argumentsText: "visit",
+    chatId,
+    state: verifiedCustomerState(activeUntil),
+    database,
+  });
+  assert.equal(result.state.pendingAction, "select_cancel_visit");
+  assert.match(result.reply, /SV-ONE \(Porur Heights\)/);
+  assert.match(result.reply, /SV-TWO \(Anna Nagar Homes\)/);
+
+  const oneVisitResult = await handleTelegramBookingCommand({
+    command: "/cancel",
+    argumentsText: "visit",
+    chatId,
+    state: verifiedCustomerState(activeUntil),
+    database: {
+      async query(statement) {
+        if (statement.includes("SELECT l.id AS lead_id, l.customer_id, l.customer_name,")) {
+          return {
+            rowCount: 1,
+            rows: [{ lead_id: leadId, customer_id: "customer-one", customer_name: "Rajesh Kumar", phone: "+919876543210" }],
+          };
+        }
+        if (statement.includes("FROM site_visits v")) return { rowCount: 1, rows: [visits[0]] };
+        throw new Error("Unexpected Telegram cancellation lookup query.");
+      },
+    },
+  });
+  assert.equal(oneVisitResult.state.pendingAction, "confirm_booking");
+  assert.match(oneVisitResult.reply, /Cancel the visit for Porur Heights.*Reply Yes or No/);
 });
 
 test("Update Existing Booking routes email and visit changes through customer verification", async () => {

@@ -80,7 +80,9 @@ export function parseTelegramGlobalIntent(message, { isCallback = false } = {}) 
     return "property_recommendations";
   }
   if (/^(?:ai faq assistant|faq|frequently asked questions)[.!? ]*$/.test(text)) return "faq";
-  if (/^(?:human assistant|human assistance|talk to a person|speak to a person|talk to (?:a )?(?:human|real person|representative|agent)|speak to (?:a )?(?:human|real person|representative|agent)|connect me with (?:a )?(?:person|agent|team))[.!? ]*$/.test(text)) {
+  if (/^(?:human assistant|human assistance|talk to a person|speak to a person|talk to (?:a )?(?:human|real person|representative|agent|someone)|speak to (?:a )?(?:human|real person|representative|agent|someone)|connect me with (?:a )?(?:person|agent|team)|connect me to (?:a )?(?:person|agent|team))[.!? ]*$/.test(text)
+    || /\b(?:talk|speak|connect|chat|call|reach)\b.{0,50}\b(?:someone|colleague|team|agent|human|person|representative|employee)\b/i.test(text)
+    || /\b(?:colleague|team|agent|human|person|representative|employee)\b.{0,40}\b(?:call|connect|contact|talk|speak|reach)\b/i.test(text)) {
     return "human_assistant";
   }
   if (/^(?:customer feedback|share feedback|give feedback)[.!? ]*$/.test(text)) return "customer_feedback";
@@ -152,6 +154,7 @@ function clearTelegramBookingState(state) {
     ...state,
     pendingAction: null,
     pendingActionRetries: 0,
+    searchPrompt: false,
     customerName: null,
     customerPhone: null,
     leadId: null,
@@ -253,7 +256,7 @@ export async function handleTelegramGlobalIntent({
       reply: intent === "property_recommendations"
         ? "I'd be happy to recommend available CRM properties. What area, budget, property type, or bedroom count should I use?"
         : "Tell me an area, budget, or property type to search the CRM inventory. You can also say “anything” to browse available properties.",
-      state: stateWithAction(clearedState, null),
+      state: stateWithAction(clearedState, null, { searchPrompt: true }),
     };
   }
   if (intent === "faq") {
@@ -781,6 +784,36 @@ async function finishTelegramCustomerVerification({
         verifiedMobile: null,
       }),
       reply: "Verification successful. Please enter the new email address for your CRM record. Mobile-number changes must be handled through Live Chat.",
+      customer: { name: lead.customer_name },
+      identityMetadata: verifiedIdentityMetadata,
+      replyMarkup: { remove_keyboard: true },
+    };
+  }
+  if (state.pendingAfterVerification === "site_visit_view") {
+    const { visits } = await listTelegramSiteVisits(chatId, {
+      leadId: lead.id,
+      mode: "all",
+      database,
+    });
+    return {
+      state: stateWithAction(state, null, {
+        customerName: lead.customer_name,
+        leadId: lead.id,
+        verifiedLeadId: lead.id,
+        verifiedUntil,
+        verificationMethod: "full_mobile_number",
+        verificationCandidateLeadIds: [],
+        verificationCandidates: [],
+        verificationAttempts: 0,
+        verificationLockedUntil: null,
+        verificationOnly: false,
+        pendingAfterVerification: null,
+        pendingAfterVerificationArguments: null,
+        verifiedMobile: null,
+      }),
+      reply: visits.length
+        ? formatTelegramSiteVisits(visits)
+        : "There are no site visits on this verified CRM record.",
       customer: { name: lead.customer_name },
       identityMetadata: verifiedIdentityMetadata,
       replyMarkup: { remove_keyboard: true },
@@ -1881,10 +1914,11 @@ export async function handleTelegramBookingCommand({
   database = pool,
 }) {
   const name = command.toLowerCase();
-  const args = argumentsText.trim();
+  const rawArgs = argumentsText.trim();
+  const args = name === "/cancel" && rawArgs.toLowerCase() === "visit" ? "" : rawArgs;
   if (name === "/booking") return startTelegramBookingLookup(state);
   const recordViewingCommand = ["/bookings", "/mybookings", "/myvisits", "/visit", "/visits"].includes(name);
-  const visitChangeCommand = name === "/reschedule" || (name === "/cancel" && Boolean(args));
+  const visitChangeCommand = name === "/reschedule" || (name === "/cancel" && Boolean(rawArgs));
   if ((recordViewingCommand || visitChangeCommand) && !isTelegramCustomerVerificationActive(state)) {
     const lockedUntil = Date.parse(state.verificationLockedUntil || "");
     if (Number.isFinite(lockedUntil) && lockedUntil > Date.now()) {
@@ -1905,10 +1939,12 @@ export async function handleTelegramBookingCommand({
         bookingDraft: null,
         selectedPropertyId: null,
         selectedVisitId: null,
-        pendingAfterVerification: name === "/reschedule"
-          ? "site_visit_reschedule"
-          : "site_visit_cancel",
-        pendingAfterVerificationArguments: name === "/cancel" ? args || "visit" : "",
+        pendingAfterVerification: name === "/myvisits"
+          ? "site_visit_view"
+          : name === "/reschedule"
+            ? "site_visit_reschedule"
+            : "site_visit_cancel",
+        pendingAfterVerificationArguments: name === "/cancel" ? args : "",
       }),
     };
   }
@@ -2022,7 +2058,7 @@ export async function handleTelegramBookingCommand({
     return startTelegramBookingForProperty(state, property);
   }
 
-  if (name === "/cancel" && !args) {
+  if (name === "/cancel" && !args && !isTelegramCustomerVerificationActive(state)) {
     return {
       reply: "This clears the current chat flow only. To cancel a site visit, send /cancel followed by its visit reference.",
       state: stateWithAction(state, null, { bookingDraft: null }),

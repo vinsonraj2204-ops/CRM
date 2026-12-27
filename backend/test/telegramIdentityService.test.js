@@ -115,7 +115,6 @@ test("typed phone creates one new CRM lead when no phone match exists", async ()
     },
     release() {},
   };
-
   const result = await verifyTelegramCustomerPhone({
     chatId: "123456789",
     conversationId: "telegram-conversation",
@@ -134,39 +133,6 @@ test("typed phone creates one new CRM lead when no phone match exists", async ()
       };
     },
   });
-
-  test("typed phone matching an existing customer without a lead does not create an unverified linked lead", async () => {
-    const statements = [];
-    const client = {
-      async query(statement, values = []) {
-        statements.push({ statement, values });
-        if (statement.includes("SELECT l.id AS lead_id")) return { rowCount: 0, rows: [] };
-        if (statement.includes("FROM customers c")) {
-          return {
-            rowCount: 1,
-            rows: [{ id: "customer-one", full_name: "Existing Customer", email: null }],
-          };
-        }
-        return { rowCount: 1, rows: [] };
-      },
-      release() {},
-    };
-    const result = await verifyTelegramCustomerPhone({
-      chatId: "123456789",
-      conversationId: "telegram-conversation",
-      phone: "9080464718",
-      customerName: "Existing Customer",
-      linkedVia: "phone_number",
-      database: { async connect() { return client; } },
-      saveLead: async () => {
-        throw new Error("An existing CRM customer must not be linked before contact verification.");
-      },
-    });
-
-    assert.deepEqual(result, { status: "existing_unverified" });
-    assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO leads")), false);
-  });
-
   assert.deepEqual(result, {
     status: "created",
     lead_id: leadId,
@@ -177,6 +143,87 @@ test("typed phone creates one new CRM lead when no phone match exists", async ()
   assert.equal(savedLead.phone, "+919080464718");
   assert.equal(savedLead.email, "new@example.test");
   assert.equal(statements.filter(({ statement }) => statement.includes("INSERT INTO leads")).length, 0);
+});
+
+test("typed phone matching an existing customer without a lead stays unverified", async () => {
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT l.id AS lead_id")) return { rowCount: 0, rows: [] };
+      if (statement.includes("FROM customers c")) {
+        return {
+          rowCount: 1,
+          rows: [{ id: "customer-one", full_name: "Existing Customer", email: null }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const result = await verifyTelegramCustomerPhone({
+    chatId: "123456789",
+    conversationId: "telegram-conversation",
+    phone: "9080464718",
+    customerName: "Existing Customer",
+    linkedVia: "phone_number",
+    database: { async connect() { return client; } },
+    saveLead: async () => {
+      throw new Error("An existing CRM customer must not be linked before contact verification.");
+    },
+  });
+  assert.deepEqual(result, { status: "existing_unverified" });
+  assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO leads")), false);
+});
+
+test("verified Telegram booking reuses an existing unlinked lead for the CRM customer", async () => {
+  const existingLeadId = "63c4c6a9-9b15-4f2e-bec0-3bd85af7727e";
+  const statements = [];
+  const client = {
+    async query(statement, values = []) {
+      statements.push({ statement, values });
+      if (statement.includes("SELECT l.id AS lead_id")) return { rowCount: 0, rows: [] };
+      if (statement.includes("FROM customers c")) {
+        return {
+          rowCount: 1,
+          rows: [{ id: "customer-one", full_name: "Synthetic Existing Customer", email: "existing@example.test" }],
+        };
+      }
+      if (statement.includes("SELECT id AS lead_id, customer_id")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            lead_id: existingLeadId,
+            customer_id: null,
+            customer_name: "Synthetic Existing Customer",
+            phone: null,
+            email: null,
+          }],
+        };
+      }
+      if (statement.includes("SELECT lead_id, metadata FROM lead_identities")) return { rowCount: 0, rows: [] };
+      if (statement.includes("SELECT external_id FROM lead_identities")) return { rowCount: 0, rows: [] };
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const result = await verifyTelegramCustomerPhone({
+    chatId: "123456789",
+    conversationId: "telegram-conversation",
+    phone: "9080464718",
+    customerName: "Synthetic Existing Customer",
+    linkedVia: "telegram_contact",
+    database: { async connect() { return client; } },
+    saveLead: async () => {
+      throw new Error("Booking must reuse the existing CRM lead.");
+    },
+  });
+  assert.equal(result.status, "linked");
+  assert.equal(result.lead_id, existingLeadId);
+  assert.equal(statements.some(({ statement }) => statement.includes("INSERT INTO leads (")), false);
+  assert.ok(statements.some(({ statement, values }) => (
+    statement.includes("UPDATE leads SET customer_id") && values[0] === existingLeadId
+  )));
 });
 
 test("duplicate phone leads are disambiguated by the entered customer name and email", async () => {
