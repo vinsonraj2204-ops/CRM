@@ -13,6 +13,7 @@ import {
 } from "./conversationMessages";
 import { collectNewNotifications } from "./notificationEvents";
 import { NotificationSoundManager } from "./notificationSoundManager";
+import { formatDueDate } from "./dateFormatting";
 
 type Page =
   | "Dashboard"
@@ -561,6 +562,10 @@ function RevenueChart({
   values,
   labels,
 }: { values: number[]; labels: string[] }) {
+  const [shouldAnimate, setShouldAnimate] = useState(() => values.length > 0);
+  useEffect(() => {
+    if (values.length > 0) setShouldAnimate(true);
+  }, [values.length]);
   const max = Math.max(...values, 1);
   const points = values.map((value, index) => {
     const x = 20 + index * (660 / Math.max(1, values.length - 1));
@@ -575,8 +580,9 @@ function RevenueChart({
     <svg className="line-chart" viewBox="0 0 700 230" preserveAspectRatio="none" aria-label="Won deal value line chart">
       <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1475e5" stopOpacity=".24"/><stop offset="1" stopColor="#1475e5" stopOpacity="0"/></linearGradient></defs>
       {[30,80,130,180].map(y => <line key={y} x1="20" y1={y} x2="680" y2={y} className="gridline"/>)}
-      {points.length > 0 && <path d={area} fill="url(#fill)"/>}
-      {points.length > 0 ? <path d={line} fill="none" stroke="#1475e5" strokeWidth="4" strokeLinecap="round"/> : <text x="350" y="118" textAnchor="middle" fill="#75839a" fontSize="12">No won deal data for this period</text>}
+      <path className={shouldAnimate ? "chart-area chart-area-animated" : "chart-area"} d={area} fill="url(#fill)"/>
+      <path className={shouldAnimate ? "chart-line chart-line-animated" : "chart-line"} d={line} pathLength={1} fill="none" stroke="#1475e5" strokeWidth="4" strokeLinecap="round"/>
+      {points.length === 0 && <text x="350" y="118" textAnchor="middle" fill="#75839a" fontSize="12">No won deal data for this period</text>}
       {points.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="4" fill="#fff" stroke="#1475e5" strokeWidth="3"/>)}
     </svg>
     <div className="chart-labels">{labels.map((label) => <span key={label}>{label}</span>)}</div>
@@ -659,10 +665,7 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundRead
       <Metric icon="chart" label="Open pipeline value" value={money(metrics?.pipeline_value ?? 0)} delta="Across active stages" color="green"/>
     </div>
     <div className="reference-dashboard-grid">
-      <section className="reference-revenue card">
-        <div className="section-title"><div><span className="section-kicker">WON DEAL VALUE</span><h3>{money(metrics?.closed_won_value ?? 0)}</h3><small>Current amount of won deals</small></div><span className="calendar-timezone">Last 6 months</span></div>
-        <RevenueChart values={revenueValues.map((item) => item.revenue)} labels={revenueLabels}/>
-      </section>
+      <RevenueChart values={revenueValues.map((item) => item.revenue)} labels={revenueLabels}/>
       <section className="reference-pipeline card">
         <div className="section-title"><div><span className="section-kicker">SALES PIPELINE</span><h3>Pipeline by stage</h3></div><button onClick={() => setPage("Deals")}><Icon name="arrow" size={14}/></button></div>
         <div className="reference-pipeline-bars">{pipelineStages.map(({ stage, count }) => <div key={stage}><span>{stage}</span><b>{count}</b><i><em style={{width: `${(count / maxPipelineCount) * 100}%`, background: pipelineColors[stage] || "#1475e5"}}/></i></div>)}</div>
@@ -1770,7 +1773,7 @@ function Properties({ openModal, onEditProperty, reloadKey, canManage }: {
     {error && <p className="auth-error" role="alert">{error}</p>}
     {notice && <div className="booking-toast" role="status">{notice}</div>}
     {loading ? <div className="card booking-empty">Loading CRM properties...</div> : visible.length ? grid ? <div className="property-grid">{visible.map((property)=><article className="property-card card" key={property.id}>
-      <div className="property-image"><PropertyImage property={property} src={imageFor(property)} alt={property.name}/><Badge tone={statusTone(property.availability)}>{property.availability}</Badge><span className="property-photo-count">{property.images.length ? `${property.images.length} photos` : "Stock photo"}</span></div>
+      <div className="property-image"><PropertyImage property={property} src={imageFor(property)} alt={property.name}/><Badge tone={statusTone(property.availability)}>{property.availability}</Badge><span className="property-photo-count">{property.images.length ? `${property.images.length} photo${property.images.length === 1 ? "" : "s"}` : "Stock photo"}</span></div>
       <div className="property-body"><small>{property.property_code || property.id} · {property.property_type}</small><h3>{property.name} {property.is_demo && <Badge tone="amber">Demo</Badge>}</h3><p><Icon name="pin" size={14}/>{property.location}, {property.city}</p><b>{formatINR(property.price)}</b><div>{[property.bedrooms === null ? null : `${property.bedrooms} beds`, property.bathrooms === null ? null : `${property.bathrooms} baths`, property.square_feet === null ? null : `${property.square_feet} sq ft`].filter(Boolean).join(" · ") || "Specifications not provided"}</div><div className="property-amenities">{property.amenities.map((amenity) => <span key={amenity}>{amenity}</span>)}</div></div>
       <footer><span>{property.furnishing}</span><div className="property-card-actions"><button onClick={() => void showDetails(property)}>View details <Icon name="arrow" size={14}/></button>{canManage && <><button onClick={() => onEditProperty(property)}>Edit</button><button className="property-delete-action" onClick={() => confirmDelete(property)}>Delete</button></>}</div></footer>
     </article>)}</div> :
@@ -2607,10 +2610,6 @@ function TaskDetailsDialog({
     dateStyle: "medium",
     timeStyle: "short",
   });
-  const taskDate = (value: string | null) => value
-    ? new Date(`${value}T00:00:00`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" })
-    : "No due date";
-
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="modal task-modal task-details-modal" role="dialog" aria-modal="true" aria-labelledby="task-details-title">
       <header><div><span className="eyebrow">TASK DETAILS · {task.id}</span><h2 id="task-details-title">{task.title}</h2></div><button type="button" onClick={onClose} aria-label="Close task details"><Icon name="close"/></button></header>
@@ -2621,7 +2620,7 @@ function TaskDetailsDialog({
         <div><span>CUSTOMER</span><b>{task.customer_name || "Not linked"}</b></div>
         <div><span>LEAD</span><b>{task.lead_name || "Not linked"}</b></div>
         <div><span>PROPERTY</span><b>{task.property_name || "Not linked"}</b></div>
-        <div><span>DUE DATE</span><b>{taskDate(task.due_date)}{task.is_overdue ? " · Overdue" : ""}</b></div>
+        <div><span>DUE DATE</span><b>{formatDueDate(task.due_date)}{task.is_overdue ? " · Overdue" : ""}</b></div>
         <div><span>PRIORITY</span><Badge tone={task.priority === "High" ? "rose" : task.priority === "Medium" ? "blue" : "green"}>{task.priority}</Badge></div>
         <div><span>STATUS</span><Badge tone={task.is_overdue ? "rose" : task.status === "Completed" ? "green" : task.status === "Accepted" ? "violet" : "amber"}>{taskStatusLabel(task)}</Badge></div>
         <div><span>CREATED</span><b>{dateTime(task.created_at)}</b></div>
@@ -2771,10 +2770,6 @@ function Tasks({ properties, reloadKey, onChanged, user }: {
     Accepted: "In progress",
     "In progress": "Completed",
   };
-  const dateLabel = (value: string | null) => value
-    ? new Date(`${value}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
-    : "No due date";
-
   return <div className="page">
     <PageHead eyebrow="EXECUTION" title={user.role === "admin" ? "Tasks" : "My Tasks"} text={user.role === "admin" ? "Assign and track work that moves customer relationships forward." : "Review and update your assigned CRM work."} action={user.role === "admin" ? <Button icon="plus" onClick={() => { setEditingTask(null); setFormOpen(true); }}>Create task</Button> : undefined} />
     <div className="task-stats">
@@ -2803,7 +2798,7 @@ function Tasks({ properties, reloadKey, onChanged, user }: {
           <h4>{task.title}</h4>
           <p>{task.lead_name || task.property_name || task.description || "No linked customer or property"}</p>
           {task.description && task.lead_name && <p className="task-description">{task.description}</p>}
-          <footer><span><Icon name="calendar" size={13} />{dateLabel(task.due_date)}</span><span>{task.assigned_to_name || "Unassigned"}</span></footer>
+          <footer><span><Icon name="calendar" size={13} />{formatDueDate(task.due_date)}</span><span>{task.assigned_to_name || "Unassigned"}</span></footer>
           {user.role === "admin"
             ? <select aria-label={`Change ${task.title} status`} value={task.status} onClick={(event) => event.stopPropagation()} onChange={(event) => void changeStatus(task, event.target.value as TaskStatus)}>
               {taskColumns.map((column) => <option key={column.status} value={column.status}>{column.label}</option>)}
@@ -4288,10 +4283,6 @@ function Employees({ user, reloadKey, onChanged }: { user: CrmUser; reloadKey: n
   const selectedEmployee = employees.find((employee) => employee.id === employeeId)
     || (user.role === "employee" ? user : null);
   const taskPageCount = Math.max(1, Math.ceil(taskTotal / 50));
-  const dateLabel = (value: string | null) => value
-    ? new Date(`${value}T00:00:00`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium" })
-    : "No due date";
-
   return <div className="page">
     <PageHead eyebrow={user.role === "admin" ? "YOUR TEAM" : "MY WORK"} title={user.role === "admin" ? "Employee management" : "My assigned tasks"} text={user.role === "admin" ? "Review employee workload and open each employee's live task list." : "Review your assigned CRM tasks, deadlines, and task notes."} />
     {employeeError && <p className="auth-error" role="alert">Employees could not load: {employeeError}</p>}
@@ -4324,7 +4315,7 @@ function Employees({ user, reloadKey, onChanged }: { user: CrmUser; reloadKey: n
             <div><span>OVERDUE</span><b>{employeeSummary?.overdue_count ?? "—"}</b></div>
           </div>
           {!employeeSummary && employeeSummariesLoaded && <p role="status">Task statistics are unavailable for this employee.</p>}
-          <footer><span>{employeeVisits.length} site visits · {formatINR(closedValue)} won deal value</span>
+          <footer><span>{employeeVisits.length} site visit{employeeVisits.length === 1 ? "" : "s"} · {formatINR(closedValue)} won deal value</span>
             {employeeSummary?.latest_task_activity && <time>Latest task activity {communicationTime(employeeSummary.latest_task_activity)}</time>}
           </footer>
           <Button secondary onClick={() => {
@@ -4352,7 +4343,7 @@ function Employees({ user, reloadKey, onChanged }: { user: CrmUser; reloadKey: n
         : !selectedEmployee ? <div className="communication-state">{user.role === "admin" ? "Select an employee to review their tasks." : "Your employee profile is not available."}</div>
           : tasks.length ? <div className="employee-task-list">{tasks.map((task) => <button type="button" className="employee-task-row" key={task.id} onClick={() => setViewingTask(task)}>
             <div><strong>{task.title}</strong><span>{task.customer_name || task.lead_name || task.description || "No linked customer or lead"}</span></div>
-            <div className="employee-task-row-meta"><Badge tone={task.is_overdue ? "rose" : task.status === "Completed" ? "green" : task.status === "Accepted" ? "violet" : "blue"}>{taskStatusLabel(task)}</Badge><Badge tone={task.priority === "High" ? "rose" : task.priority === "Medium" ? "blue" : "green"}>{task.priority}</Badge><time>Due {dateLabel(task.due_date)}</time></div>
+            <div className="employee-task-row-meta"><Badge tone={task.is_overdue ? "rose" : task.status === "Completed" ? "green" : task.status === "Accepted" ? "violet" : "blue"}>{taskStatusLabel(task)}</Badge><Badge tone={task.priority === "High" ? "rose" : task.priority === "Medium" ? "blue" : "green"}>{task.priority}</Badge><time>Due {formatDueDate(task.due_date)}</time></div>
           </button>)}</div>
             : <div className="communication-state">No tasks are currently assigned to this employee.</div>}
       {taskTotal > 50 && <div className="booking-pagination"><span>Showing {(taskPage - 1) * 50 + 1}–{Math.min(taskPage * 50, taskTotal)} of {taskTotal}</span><div>
