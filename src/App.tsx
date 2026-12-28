@@ -15,6 +15,12 @@ import { collectNewNotifications } from "./notificationEvents";
 import { NotificationSoundManager } from "./notificationSoundManager";
 import { formatDueDate } from "./dateFormatting";
 import { isVisitReminderDue, VISIT_REMINDER_WINDOW_MS } from "./calendarReminders";
+import {
+  createCrmDesktopNotification,
+  createVisitDesktopNotification,
+  notificationTypeLabel,
+  shouldShowDesktopNotification,
+} from "./desktopNotifications";
 
 type Page =
   | "Dashboard"
@@ -59,6 +65,35 @@ type IconName =
   | "eye"
   | "close"
   | "logout";
+
+type DesktopNotificationStatus = "unsupported" | "default" | "denied" | "setup" | "enabled";
+
+function DesktopNotificationControl({
+  status,
+  error,
+  onEnable,
+}: {
+  status: DesktopNotificationStatus;
+  error: string;
+  onEnable: () => void;
+}) {
+  const disabled = status === "enabled" || status === "denied" || status === "unsupported";
+  const label = status === "enabled"
+    ? "Desktop notifications enabled"
+    : status === "denied"
+      ? "Desktop notifications blocked"
+      : status === "unsupported"
+        ? "Desktop notifications unavailable"
+        : status === "setup"
+          ? "Retry desktop notification setup"
+          : "Enable desktop notifications";
+  return <div className="desktop-notification-control">
+    <Button secondary icon="bell" disabled={disabled} onClick={onEnable}>{label}</Button>
+    {status === "denied" && <span className="desktop-notification-note">Allow notifications in your browser’s site settings, then return here.</span>}
+    {status === "unsupported" && <span className="desktop-notification-note">This browser does not support desktop notifications.</span>}
+    {error && <span className="desktop-notification-error" role="alert">{error}</span>}
+  </div>;
+}
 
 const icons: Record<IconName, ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></>,
@@ -590,7 +625,7 @@ function RevenueChart({
   </div>;
 }
 
-function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundReady, soundError, onEnableSound }: { setPage: (p: Page) => void; employee: boolean; employeeName: string; reloadKey: number; onLinkTelegram: () => void; soundReady: boolean; soundError: string; onEnableSound: () => void }) {
+function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundReady, soundError, onEnableSound, desktopNotificationStatus, desktopNotificationError, onEnableDesktopNotifications }: { setPage: (p: Page) => void; employee: boolean; employeeName: string; reloadKey: number; onLinkTelegram: () => void; soundReady: boolean; soundError: string; onEnableSound: () => void; desktopNotificationStatus: DesktopNotificationStatus; desktopNotificationError: string; onEnableDesktopNotifications: () => void }) {
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -650,7 +685,7 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundRead
   return <div className="page reference-dashboard">
     <div className="reference-page-head">
       <div><span className="eyebrow">WORKSPACE OVERVIEW</span><h1>Dashboard</h1><p>{now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" })}</p></div>
-      <div className="head-actions">{!soundReady && <Button secondary icon="bell" className="dashboard-enable-sound" onClick={onEnableSound}>Enable notification sound</Button>}<Button secondary icon="chat" onClick={onLinkTelegram}>Link Telegram</Button><Button secondary icon="chart" onClick={() => setPage("Reports")}>View reports</Button><Button icon="plus" onClick={() => setPage("Leads")}>New lead</Button></div>
+      <div className="head-actions"><DesktopNotificationControl status={desktopNotificationStatus} error={desktopNotificationError} onEnable={onEnableDesktopNotifications}/>{!soundReady && <Button secondary icon="bell" className="dashboard-enable-sound" onClick={onEnableSound}>Enable notification sound</Button>}<Button secondary icon="chat" onClick={onLinkTelegram}>Link Telegram</Button><Button secondary icon="chart" onClick={() => setPage("Reports")}>View reports</Button><Button icon="plus" onClick={() => setPage("Leads")}>New lead</Button></div>
     </div>
     {soundError && <p className="dashboard-sound-error" role="alert">{soundError}</p>}
     {error && <p className="auth-error" role="alert">{error}</p>}
@@ -4680,11 +4715,18 @@ function NotificationCountdown({ notification }: { notification: CrmNotification
   </span>;
 }
 
+function toneForNotification(kind: CrmNotification["kind"]): "blue" | "green" | "violet" {
+  if (kind === "site_visit") return "violet";
+  if (kind === "property_reservation") return "green";
+  return "blue";
+}
+
 function SiteVisitNotificationCard({
   item,
   currentUserId,
   isAdmin = false,
   compact = false,
+  feedCard = false,
   onViewDetails,
   onOpenConversation,
   onTakeOver,
@@ -4697,6 +4739,7 @@ function SiteVisitNotificationCard({
   currentUserId: string;
   isAdmin?: boolean;
   compact?: boolean;
+  feedCard?: boolean;
   onViewDetails: (item: CrmNotification) => Promise<void>;
   onOpenConversation: (conversationId: string, channel: ConversationChannel | null, notificationId?: string) => Promise<void>;
   onTakeOver: (item: CrmNotification) => Promise<void>;
@@ -4754,6 +4797,60 @@ function SiteVisitNotificationCard({
     }
     await onAcknowledge(item.id);
   };
+  const feedStatus = item.response_status
+    || (item.acknowledged_at ? "Handled" : item.assigned_to ? "Assigned" : item.read_at ? "Read" : "New");
+  const feedStatusTone = feedStatus === "Overdue"
+    ? "rose"
+    : ["Handled", "Responded", "Resolved"].includes(feedStatus)
+      ? "green"
+      : "blue";
+  const feedSummaryValue = (isCustomerMessage || isCallbackRequest || isAssistance)
+    ? item.body || item.additional_question
+    : item.property_name
+      ? `${item.property_name}${item.starts_at ? ` · ${notificationDateInKolkata(item.starts_at)} at ${notificationVisitTimeInKolkata(item.starts_at)}` : ""}`
+      : item.body || item.additional_question;
+  const feedSummary = feedSummaryValue?.trim() === item.title.trim() ? "" : feedSummaryValue;
+
+  if (feedCard) {
+    return <article className={`notification-feed-card ${item.read_at ? "read" : "unread"}`}>
+      <header>
+        <Avatar initials={customerName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}/>
+        <div className="notification-feed-card-main">
+          <div className="notification-feed-card-title"><b>{customerName}</b><Badge tone={toneForNotification(item.kind)}>{notificationTypeLabel(item.kind)}</Badge></div>
+          <span>{notificationTimeInKolkata(item.created_at)} IST · {channelLabel}</span>
+        </div>
+        <div className="notification-feed-card-assignee"><span>Assigned employee</span><b>{item.assigned_to_name || "Unassigned"}</b></div>
+        <Badge tone={feedStatusTone}>{feedStatus}</Badge>
+      </header>
+      {feedSummary && <p className="notification-feed-card-summary">{feedSummary}</p>}
+      <details className="notification-delivery-details">
+        <summary>Delivery details</summary>
+        <div>
+          <span>Email: {item.email || "Not provided"}</span>
+          <span>Phone: {item.phone || "Not provided"}</span>
+          <span>Notification status: {item.notification_state}</span>
+          {isCallbackRequest && <>
+            <span>Employee email: {item.employee_email_status || "Not queued"}</span>
+            <span>Customer email: {item.customer_email_status || "Not queued"}</span>
+            <span>Confirmation email: {item.customer_confirmation_email_status || "Not queued"}</span>
+          </>}
+        </div>
+      </details>
+      {error && <p className="notification-action-error" role="alert">{error}</p>}
+      <footer className="notification-feed-card-actions">
+        <button type="button" onClick={() => void runAction(() => onViewDetails(item))}>View details</button>
+        {item.conversation_id && <button type="button" onClick={() => void runAction(() => onOpenConversation(item.conversation_id!, item.channel, item.id))}>Open conversation</button>}
+        {item.conversation_id && <button type="button" onClick={() => void runAction(() => onAssign(item))}>{otherOwner ? "Reassign employee" : "Assign employee"}</button>}
+        {isCallbackRequest && item.assigned_to && (isAdmin || item.assigned_to === currentUserId) && item.requested_callback_date && item.requested_callback_time && !item.callback_confirmed_at && (
+          <button type="button" onClick={() => void runAction(() => onConfirmCallbackTime(item))}>Confirm requested time</button>
+        )}
+        {item.conversation_id && !otherOwner && !isCallbackRequest && <button type="button" className="takeover" disabled={busy} onClick={() => void takeOver()}>
+          {busy ? "Taking over…" : "Take over"}
+        </button>}
+        {!item.acknowledged_at && <button type="button" onClick={() => void runAction(markHandled)}>Mark handled</button>}
+      </footer>
+    </article>;
+  }
 
   return <article className={`site-visit-notification ${compact ? "compact" : ""} ${item.response_status === "Overdue" ? "overdue" : ""}`}>
     <header className="site-visit-notification-head">
@@ -4909,7 +5006,13 @@ function SiteVisitNotificationToast({
   onConfirmCallbackTime: (item: CrmNotification) => Promise<void>;
   onDismiss: (item: CrmNotification) => Promise<void>;
 }) {
-  return <div className="site-visit-toast" role="status" aria-live="polite">
+  return <div
+    className="site-visit-toast"
+    role="status"
+    aria-live="polite"
+    onPointerMove={moveToastTowardPointer}
+    onPointerLeave={resetToastTilt}
+  >
     <SiteVisitNotificationCard
       item={item}
       currentUserId={currentUserId}
@@ -4923,6 +5026,47 @@ function SiteVisitNotificationToast({
       onConfirmCallbackTime={onConfirmCallbackTime}
       onDismiss={onDismiss}
     />
+  </div>;
+}
+
+function moveToastTowardPointer(event: ReactPointerEvent<HTMLDivElement>) {
+  if (event.pointerType === "touch") return;
+  const bounds = event.currentTarget.getBoundingClientRect();
+  const horizontal = (event.clientX - bounds.left) / bounds.width - 0.5;
+  const vertical = (event.clientY - bounds.top) / bounds.height - 0.5;
+  event.currentTarget.style.setProperty("--toast-rotate-x", `${(-vertical * 2.4).toFixed(2)}deg`);
+  event.currentTarget.style.setProperty("--toast-rotate-y", `${(horizontal * 3.2).toFixed(2)}deg`);
+}
+
+function resetToastTilt(event: ReactPointerEvent<HTMLDivElement>) {
+  event.currentTarget.style.setProperty("--toast-rotate-x", "0deg");
+  event.currentTarget.style.setProperty("--toast-rotate-y", "0deg");
+}
+
+function ToastPresence({ open, children }: { open: boolean; children: ReactNode }) {
+  const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const content = useRef(children);
+  if (open) content.current = children;
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setClosing(false);
+      return undefined;
+    }
+    if (!mounted) return undefined;
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setMounted(false);
+      setClosing(false);
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [open, mounted]);
+
+  if (!mounted) return null;
+  return <div className={`site-visit-toast-presence ${closing ? "is-exiting" : ""}`} aria-hidden={closing || undefined}>
+    {content.current}
   </div>;
 }
 
@@ -4942,7 +5086,13 @@ function CalendarVisitReminderToast({
     timeStyle: "short",
   }).format(new Date(item.starts_at));
   const statusLabel = item.status === "Confirmed" ? "Confirmed" : "Pending";
-  return <div className="site-visit-toast calendar-reminder-toast" role="status" aria-live="polite">
+  return <div
+    className="site-visit-toast calendar-reminder-toast"
+    role="status"
+    aria-live="polite"
+    onPointerMove={moveToastTowardPointer}
+    onPointerLeave={resetToastTilt}
+  >
     <article className="site-visit-notification compact calendar-reminder">
       <header className="site-visit-notification-head">
         <div className="site-visit-notification-brand">X</div>
@@ -5091,6 +5241,9 @@ function NotificationDetailsDialog({
 function Notifications({
   currentUserId,
   isAdmin,
+  desktopNotificationStatus,
+  desktopNotificationError,
+  onEnableDesktopNotifications,
   pendingNotificationCount,
   onAcknowledge,
   onViewDetails,
@@ -5108,6 +5261,9 @@ function Notifications({
 }: {
   currentUserId: string;
   isAdmin: boolean;
+  desktopNotificationStatus: DesktopNotificationStatus;
+  desktopNotificationError: string;
+  onEnableDesktopNotifications: () => void;
   pendingNotificationCount: number;
   onAcknowledge: (id: string) => Promise<void>;
   onViewDetails: (item: CrmNotification) => Promise<void>;
@@ -5160,17 +5316,31 @@ function Notifications({
   }, []);
 
   const visible = notifications.filter((item) => !unreadOnly || !item.read_at);
+  const dateKey = (value: Date) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(value);
+  const todayKey = dateKey(new Date());
+  const yesterdayKey = dateKey(new Date(Date.now() - 24 * 60 * 60 * 1000));
+  const groupedNotifications = [
+    { label: "Today", key: todayKey },
+    { label: "Yesterday", key: yesterdayKey },
+    { label: "Earlier", key: "" },
+  ].map((group) => ({
+    ...group,
+    items: visible.filter((item) => {
+      const createdAt = new Date(item.created_at);
+      const key = Number.isNaN(createdAt.getTime()) ? "" : dateKey(createdAt);
+      return group.key ? key === group.key : key !== todayKey && key !== yesterdayKey;
+    }),
+  }));
   const iconFor = (kind: CrmNotification["kind"]): IconName => (
     kind === "site_visit" ? "calendar"
       : kind === "new_lead" ? "users"
         : kind === "property_reservation" ? "deal"
         : "chat"
-  );
-  const toneFor = (kind: CrmNotification["kind"]) => (
-    kind === "site_visit" ? "violet"
-      : kind === "new_lead" ? "blue"
-        : kind === "property_reservation" ? "green"
-          : "green"
   );
   const markRead = async (id: string) => {
     try {
@@ -5211,10 +5381,11 @@ function Notifications({
 
   return <div className="page">
     <PageHead eyebrow="STAY INFORMED" title="Notifications" text="The updates that need your attention."
-      action={<Button secondary onClick={markAllRead} disabled={unreadCount === 0}>Mark all as read</Button>}/>
+      action={<div className="head-actions notification-page-actions"><DesktopNotificationControl status={desktopNotificationStatus} error={desktopNotificationError} onEnable={onEnableDesktopNotifications}/><Button secondary onClick={markAllRead} disabled={unreadCount === 0}>Mark all as read</Button></div>}/>
     {error && <p className="communication-inline-error" role="alert">{error}</p>}
     <div className="notifications-layout">
       <section className="notification-feed card">
+        <div className="notification-feed-count">Showing latest {notifications.length}</div>
         <div className="tabs">
           <button className={!unreadOnly ? "active" : ""} onClick={() => setUnreadOnly(false)}>
             All <span>{notifications.length}</span>
@@ -5227,46 +5398,54 @@ function Notifications({
         {!loading && visible.length === 0 && !error && (
           <div className="communication-state">{unreadOnly ? "No unread notifications." : "No notifications yet."}</div>
         )}
-        {visible.map((item) => item.kind === "site_visit" || item.kind === "customer_assistance" || item.kind === "customer_message" || item.kind === "callback_request"
-          ? <SiteVisitNotificationCard
-              key={item.id}
-              item={item}
-              currentUserId={currentUserId}
-              isAdmin={isAdmin}
-              onViewDetails={async (selected) => {
-                await onViewDetails(selected);
-                setNotifications((current) => current.map((item) => (
-                  item.id === selected.id ? {
-                    ...item,
-                    viewed_at: item.viewed_at || new Date().toISOString(),
-                    notification_state: item.acknowledged_at ? "ACKNOWLEDGED" : item.assigned_to ? "ASSIGNED" : "VIEWED",
-                  } : item
-                )));
-              }}
-              onOpenConversation={onOpenConversation}
-              onTakeOver={onTakeOver}
-              onAssign={onAssign}
-              onAcknowledge={onAcknowledge}
-              onConfirmCallbackTime={onConfirmCallbackTime}
-            />
-          : <div className="notification-row-wrap" key={item.id} style={{ display: "flex", alignItems: "stretch", borderBottom: "1px solid var(--line)" }}>
-              <button
-                type="button"
-                className={`notification-row ${item.read_at ? "read" : ""}`}
-                style={{ flex: 1, width: "auto", borderBottom: 0 }}
-                onClick={() => { if (!item.read_at) void markRead(item.id); }}
-              >
-                <div className={`activity-icon ${toneFor(item.kind)}`}><Icon name={iconFor(item.kind)}/></div>
-                <div><b>{item.title}</b><div className="notification-body"><ReadableData value={item.body}/></div><span>{communicationTime(item.created_at)} · {item.notification_state}</span></div>
-                {!item.read_at && <i className="unread-dot"/>}
-              </button>
-              {!item.acknowledged_at && <button
-                type="button"
-                className="notification-acknowledge"
-                style={{ border: 0, background: "transparent", color: "var(--blue)", fontSize: 9, padding: "0 12px", cursor: "pointer", whiteSpace: "nowrap" }}
-                onClick={() => void markHandled(item.id)}
-              >Mark handled</button>}
-            </div>)}
+        <div className={`notification-feed-list ${loading ? "" : "is-loaded"}`}>
+          {groupedNotifications.map((group) => group.items.length > 0 && <section className="notification-day-group" key={group.label}>
+            <h3>{group.label}<span>{group.items.length}</span></h3>
+            {group.items.map((item) => item.kind === "site_visit" || item.kind === "customer_assistance" || item.kind === "customer_message" || item.kind === "callback_request"
+              ? <SiteVisitNotificationCard
+                  key={item.id}
+                  item={item}
+                  currentUserId={currentUserId}
+                  isAdmin={isAdmin}
+                  feedCard
+                  onViewDetails={async (selected) => {
+                    await onViewDetails(selected);
+                    setNotifications((current) => current.map((item) => (
+                      item.id === selected.id ? {
+                        ...item,
+                        viewed_at: item.viewed_at || new Date().toISOString(),
+                        notification_state: item.acknowledged_at ? "ACKNOWLEDGED" : item.assigned_to ? "ASSIGNED" : "VIEWED",
+                      } : item
+                    )));
+                  }}
+                  onOpenConversation={onOpenConversation}
+                  onTakeOver={onTakeOver}
+                  onAssign={onAssign}
+                  onAcknowledge={onAcknowledge}
+                  onConfirmCallbackTime={onConfirmCallbackTime}
+                />
+              : <article className={`notification-feed-card ${item.read_at ? "read" : "unread"}`} key={item.id}>
+                  <header>
+                    <div className={`activity-icon ${toneForNotification(item.kind)}`}><Icon name={iconFor(item.kind)}/></div>
+                    <div className="notification-feed-card-main">
+                      <div className="notification-feed-card-title"><b>{item.customer_name || "CRM activity"}</b><Badge tone={toneForNotification(item.kind)}>{notificationTypeLabel(item.kind)}</Badge></div>
+                      <span>{notificationTimeInKolkata(item.created_at)} IST</span>
+                    </div>
+                    <div className="notification-feed-card-assignee"><span>Assigned employee</span><b>{item.assigned_to_name || "Unassigned"}</b></div>
+                    <Badge tone={item.response_status === "Overdue" ? "rose" : item.acknowledged_at ? "green" : "blue"}>{item.response_status || (item.acknowledged_at ? "Handled" : item.read_at ? "Read" : "New")}</Badge>
+                  </header>
+                  {item.body && item.body !== item.title && <p className="notification-feed-card-summary"><ReadableData value={item.body}/></p>}
+                  <details className="notification-delivery-details">
+                    <summary>Delivery details</summary>
+                    <div><span>Email: {item.email || "Not provided"}</span><span>Notification status: {item.notification_state}</span></div>
+                  </details>
+                  <footer className="notification-feed-card-actions">
+                    {!item.read_at && <button type="button" onClick={() => void markRead(item.id)}>Mark as read</button>}
+                    {!item.acknowledged_at && <button type="button" onClick={() => void markHandled(item.id)}>Mark handled</button>}
+                  </footer>
+                </article>)}
+          </section>)}
+        </div>
       </section>
       <aside className="card notification-prefs">
         <span className="section-kicker">CRM ACTIVITY</span>
@@ -5791,6 +5970,11 @@ function App() {
   const [user,setUser]=useState<CrmUser|null>(null);
   const [authReady,setAuthReady]=useState(false);
   const [unreadNotifications,setUnreadNotifications]=useState(0);
+  const [desktopNotificationStatus,setDesktopNotificationStatus]=useState<DesktopNotificationStatus>(() => {
+    if (typeof window === "undefined" || !("Notification" in window) || !("serviceWorker" in navigator)) return "unsupported";
+    return Notification.permission === "granted" ? "setup" : Notification.permission;
+  });
+  const [desktopNotificationError,setDesktopNotificationError]=useState("");
   const [telegramEmployeeLinkOpen,setTelegramEmployeeLinkOpen]=useState(false);
   const [page,setPage]=useState<Page>("Dashboard");
   const [collapsed,setCollapsed]=useState(false);
@@ -5816,12 +6000,14 @@ function App() {
   const [activeCalendarReminder,setActiveCalendarReminder]=useState<CalendarItem|null>(null);
   const fallbackAudioContextRef=useRef<AudioContext|null>(null);
   const notificationSoundManagerRef=useRef<NotificationSoundManager|null>(null);
+  const desktopNotificationRegistrationRef=useRef<ServiceWorkerRegistration|null>(null);
   const soundReadyRef=useRef(false);
   const soundInitializationRef=useRef<Promise<void>|null>(null);
   const notificationSeenIdsRef=useRef(new Set<string>());
   const pendingNotificationIdsRef=useRef(new Set<string>());
   const pendingNotificationCountRef=useRef(0);
   const notificationPollInitializedRef=useRef(false);
+  const socketCreatedNotificationIdsRef=useRef(new Map<string,boolean>());
   const dismissedNotificationIdsRef=useRef(new Set<string>());
   const calendarReminderSeenIdsRef=useRef(new Set<string>());
   const activeCalendarReminderRef=useRef<CalendarItem|null>(null);
@@ -5841,6 +6027,61 @@ function App() {
   };
   const stopNotificationSound = (notificationId?: string) => {
     notificationSoundManagerRef.current?.stop(notificationId);
+  };
+  const queueDesktopNotification = (
+    notification: ReturnType<typeof createCrmDesktopNotification>,
+    eligibleAtArrival?: boolean,
+  ) => {
+    const shouldShow = () => {
+      const permissionGranted = "Notification" in window && Notification.permission === "granted";
+      if (eligibleAtArrival !== undefined) return permissionGranted && eligibleAtArrival;
+      return shouldShowDesktopNotification(
+        true,
+        permissionGranted,
+        document.visibilityState === "hidden",
+        document.hasFocus(),
+      );
+    };
+    if (!shouldShow() || !("serviceWorker" in navigator)) return;
+    void navigator.serviceWorker.ready.then((registration) => {
+      if (!shouldShow()) return;
+      const worker = desktopNotificationRegistrationRef.current?.active || registration.active;
+      if (!worker) {
+        console.error("Could not show desktop notification because the service worker is inactive.");
+        return;
+      }
+      worker.postMessage({ type: "SHOW_CRM_NOTIFICATION", notification });
+    }).catch((error: unknown) => {
+      console.error("Could not reach the CRM desktop notification service worker.", error);
+    });
+  };
+  const enableDesktopNotifications = async () => {
+    setDesktopNotificationError("");
+    if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+      setDesktopNotificationStatus("unsupported");
+      return;
+    }
+    try {
+      let permission = Notification.permission;
+      if (permission === "default") permission = await Notification.requestPermission();
+      if (permission === "denied") {
+        setDesktopNotificationStatus("denied");
+        return;
+      }
+      if (permission !== "granted") {
+        setDesktopNotificationStatus("default");
+        return;
+      }
+      setDesktopNotificationStatus("setup");
+      const registration = await navigator.serviceWorker.register("/notification-sw.js");
+      await navigator.serviceWorker.ready;
+      desktopNotificationRegistrationRef.current = registration;
+      setDesktopNotificationStatus("enabled");
+    } catch (error) {
+      console.error("Could not enable CRM desktop notifications.", error);
+      setDesktopNotificationError(error instanceof Error ? error.message : "Desktop notifications could not be enabled.");
+      setDesktopNotificationStatus("setup");
+    }
   };
   const initializeFallbackAudioContext = () => {
     const AudioContextConstructor = window.AudioContext;
@@ -5944,12 +6185,79 @@ function App() {
   }, []);
   useEffect(() => {
     if (!user) return;
-    const conversationId = new URLSearchParams(window.location.search).get("conversation_id");
-    if (!conversationId) return;
-    setConversationTarget(conversationId);
-    setConversationTargetChannel(null);
-    setPage("Communication");
-    window.history.replaceState({}, "", window.location.pathname);
+    const params = new URLSearchParams(window.location.search);
+    const conversationId = params.get("conversation_id");
+    const notificationId = params.get("desktop_notification_id");
+    const calendarDate = params.get("desktop_calendar_date");
+    const channelValue = params.get("desktop_channel");
+    const channel = channelValue === "telegram" || channelValue === "live_chat" ? channelValue : null;
+    if (!conversationId && !notificationId && !calendarDate) return;
+    ["conversation_id", "desktop_notification_id", "desktop_calendar_date", "desktop_channel"].forEach((key) => params.delete(key));
+    const remainingSearch = params.toString();
+    window.history.replaceState({}, "", `${window.location.pathname}${remainingSearch ? `?${remainingSearch}` : ""}${window.location.hash}`);
+    if (calendarDate) {
+      setCalendarFocusDate(calendarDate);
+      setPage("Calendar");
+      return;
+    }
+    if (conversationId) {
+      void openNotificationConversation(conversationId, channel, notificationId || undefined).catch((error: unknown) => {
+        console.error("Could not open the CRM conversation from a desktop notification.", error);
+      });
+      return;
+    }
+    if (notificationId) {
+      void listNotifications().then((result) => {
+        const notification = result.notifications.find((item) => item.id === notificationId);
+        setPage("Notifications");
+        if (notification) void viewNotificationDetails(notification);
+      }).catch((error: unknown) => {
+        console.error("Could not open the CRM notification from a desktop notification.", error);
+        setPage("Notifications");
+      });
+    }
+  }, [user]);
+  useEffect(() => {
+    if (!user || !("Notification" in window) || !("serviceWorker" in navigator)) return undefined;
+    let active = true;
+    let registering = false;
+    const syncPermission = () => {
+      if (Notification.permission === "denied") {
+        setDesktopNotificationStatus("denied");
+        setDesktopNotificationError("");
+        return;
+      }
+      if (Notification.permission !== "granted") {
+        setDesktopNotificationStatus("default");
+        setDesktopNotificationError("");
+        return;
+      }
+      if (desktopNotificationRegistrationRef.current) {
+        setDesktopNotificationStatus("enabled");
+        return;
+      }
+      if (registering) return;
+      registering = true;
+      setDesktopNotificationStatus("setup");
+      navigator.serviceWorker.register("/notification-sw.js").then(async (registration) => {
+        await navigator.serviceWorker.ready;
+        if (!active) return;
+        desktopNotificationRegistrationRef.current = registration;
+        setDesktopNotificationStatus("enabled");
+        setDesktopNotificationError("");
+      }).catch((error: unknown) => {
+        if (!active) return;
+        console.error("Could not initialize CRM desktop notifications.", error);
+        setDesktopNotificationError(error instanceof Error ? error.message : "Desktop notification setup failed.");
+        setDesktopNotificationStatus("setup");
+      }).finally(() => { registering = false; });
+    };
+    syncPermission();
+    window.addEventListener("focus", syncPermission);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", syncPermission);
+    };
   }, [user]);
   useEffect(() => {
     if (!user) return;
@@ -5990,6 +6298,7 @@ function App() {
     dismissedNotificationIdsRef.current = loadIdSet("dismissed");
     notificationSeenIdsRef.current.clear();
     notificationPollInitializedRef.current = false;
+    socketCreatedNotificationIdsRef.current.clear();
     setActiveToast(null);
 
     const refresh = async () => {
@@ -6010,6 +6319,12 @@ function App() {
         if (!notificationPollInitializedRef.current) {
           result.notifications.forEach((item) => notificationSeenIdsRef.current.add(item.id));
           notificationPollInitializedRef.current = true;
+          result.notifications.forEach((item) => {
+            if (!socketCreatedNotificationIdsRef.current.has(item.id)) return;
+            const eligibleAtArrival = socketCreatedNotificationIdsRef.current.get(item.id) === true;
+            socketCreatedNotificationIdsRef.current.delete(item.id);
+            if (eligibleAtArrival) queueDesktopNotification(createCrmDesktopNotification(item), true);
+          });
           const outstandingHandoff = toastItems.find((item) => (
             item.kind === "customer_assistance" &&
             !item.acknowledged_at &&
@@ -6029,6 +6344,16 @@ function App() {
             result.notifications,
             notificationSeenIdsRef.current,
           );
+          newItems.forEach((item) => {
+            const wasCreatedBySocket = socketCreatedNotificationIdsRef.current.has(item.id);
+            const eligibleAtArrival = socketCreatedNotificationIdsRef.current.get(item.id);
+            socketCreatedNotificationIdsRef.current.delete(item.id);
+            if (wasCreatedBySocket) {
+              if (eligibleAtArrival) queueDesktopNotification(createCrmDesktopNotification(item), true);
+            } else {
+              queueDesktopNotification(createCrmDesktopNotification(item));
+            }
+          });
           newItems
             .filter((item) => !item.acknowledged_at && !item.viewed_at)
             .forEach((item) => notificationSoundManagerRef.current?.playOnce(
@@ -6064,6 +6389,29 @@ function App() {
       notificationIds?: string[];
       kind?: string;
     } = {}) => {
+      const createdIds = [
+        ...(payload.notificationIds || []),
+        ...(payload.notificationId ? [payload.notificationId] : []),
+      ].filter((id): id is string => Boolean(id));
+      const eligibleAtArrival = shouldShowDesktopNotification(
+        true,
+        "Notification" in window && Notification.permission === "granted",
+        document.visibilityState === "hidden",
+        document.hasFocus(),
+      );
+      createdIds.forEach((id) => socketCreatedNotificationIdsRef.current.set(id, eligibleAtArrival));
+      if (eligibleAtArrival && createdIds.length) {
+        void listNotifications().then((result) => {
+          if (!active) return;
+          result.notifications.forEach((item) => {
+            if (socketCreatedNotificationIdsRef.current.get(item.id) !== true) return;
+            socketCreatedNotificationIdsRef.current.delete(item.id);
+            queueDesktopNotification(createCrmDesktopNotification(item), true);
+          });
+        }).catch((error: unknown) => {
+          if (active) console.error("Could not load a newly created CRM notification for desktop display.", error);
+        });
+      }
       if (payload.kind === "callback_request") {
         const callbackIds = [
           ...(payload.notificationIds || []),
@@ -6190,6 +6538,10 @@ function App() {
       soundVolumeRef.current / 100,
     );
   }, [user, activeToast, activeCalendarReminder]);
+  useEffect(() => {
+    if (!activeCalendarReminder) return;
+    queueDesktopNotification(createVisitDesktopNotification(activeCalendarReminder));
+  }, [activeCalendarReminder?.id]);
   const notificationPreferenceKey=(name:string)=>`shinecorex.notifications.${user?.id || "anonymous"}.${name}`;
   const initializeSound=async(test:boolean)=>{
     try {
@@ -6247,7 +6599,7 @@ function App() {
     const baseTitle = page === "Communication" ? "Communication center" : page;
     const flash = Boolean(activeToast) && unreadNotifications > 0;
     if (!flash) {
-      document.title = `ShinecoreX CRM · ${baseTitle}`;
+      document.title = `${unreadNotifications ? `(${unreadNotifications}) ` : ""}ShinecoreX CRM · ${baseTitle}`;
       return () => { document.title = "ShinecoreX CRM"; };
     }
     let showAlert = true;
@@ -6422,11 +6774,14 @@ function App() {
     setAssignmentTarget(item);
   };
   const content:Record<Page,ReactNode>={
-    Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)} soundReady={soundReady} soundError={soundError} onEnableSound={()=>toggleSound(true)}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated}/>,
+    Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)} soundReady={soundReady} soundError={soundError} onEnableSound={()=>toggleSound(true)} desktopNotificationStatus={desktopNotificationStatus} desktopNotificationError={desktopNotificationError} onEnableDesktopNotifications={()=>void enableDesktopNotifications()}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated}/>,
     Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} focusDate={calendarFocusDate} onFocusDateApplied={()=>setCalendarFocusDate(null)}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
     Communication:<Communication key={`${conversationTargetChannel || "live_chat"}:${conversationTarget || "communication"}`} user={user} initialConversationId={conversationTarget} initialConversationChannel={conversationTargetChannel} setPage={setPage}/>, Employees:<Employees user={user} reloadKey={reloadKey} onChanged={onCreated}/>, Activity:<Activity/>, Reports:<Reports/>, Notifications:<Notifications
       currentUserId={user.id}
       isAdmin={user.role==="admin"}
+      desktopNotificationStatus={desktopNotificationStatus}
+      desktopNotificationError={desktopNotificationError}
+      onEnableDesktopNotifications={()=>void enableDesktopNotifications()}
       pendingNotificationCount={pendingNotificationCount}
       onAcknowledge={acknowledgeNotification}
       onViewDetails={viewNotificationDetails}
@@ -6458,22 +6813,26 @@ function App() {
     {mobileOpen&&<button className="mobile-scrim" onClick={()=>setMobileOpen(false)}/>}
     {modal&&<Modal type={modal} close={closeModal} onCreated={onCreated} properties={propertyOptions} property={editingProperty ?? undefined}/>}
     {telegramEmployeeLinkOpen&&<TelegramEmployeeLinkDialog close={()=>setTelegramEmployeeLinkOpen(false)}/>}
-    {activeToast ? <SiteVisitNotificationToast
-      item={activeToast}
-      currentUserId={user.id}
-      isAdmin={user.role==="admin"}
-      onViewDetails={viewNotificationDetails}
-      onOpenConversation={openNotificationConversation}
-      onTakeOver={takeOverNotificationRequest}
-      onAssign={openAssignment}
-      onAcknowledge={acknowledgeNotification}
-      onConfirmCallbackTime={confirmCallbackTimeRequest}
-      onDismiss={dismissToast}
-    /> : activeCalendarReminder && <CalendarVisitReminderToast
-      item={activeCalendarReminder}
-      onView={viewCalendarReminder}
-      onDismiss={dismissCalendarReminder}
-    />}
+    <ToastPresence open={Boolean(activeToast || activeCalendarReminder)}>
+      {activeToast ? <SiteVisitNotificationToast
+        key={activeToast.id}
+        item={activeToast}
+        currentUserId={user.id}
+        isAdmin={user.role==="admin"}
+        onViewDetails={viewNotificationDetails}
+        onOpenConversation={openNotificationConversation}
+        onTakeOver={takeOverNotificationRequest}
+        onAssign={openAssignment}
+        onAcknowledge={acknowledgeNotification}
+        onConfirmCallbackTime={confirmCallbackTimeRequest}
+        onDismiss={dismissToast}
+      /> : activeCalendarReminder ? <CalendarVisitReminderToast
+        key={activeCalendarReminder.id}
+        item={activeCalendarReminder}
+        onView={viewCalendarReminder}
+        onDismiss={dismissCalendarReminder}
+      /> : null}
+    </ToastPresence>
     {notificationDetails&&<NotificationDetailsDialog
       item={notificationDetails}
       error={notificationActionError}
