@@ -14,6 +14,7 @@ import {
 import { collectNewNotifications } from "./notificationEvents";
 import { NotificationSoundManager } from "./notificationSoundManager";
 import { formatDueDate } from "./dateFormatting";
+import { isVisitReminderDue, VISIT_REMINDER_WINDOW_MS } from "./calendarReminders";
 
 type Page =
   | "Dashboard"
@@ -2305,17 +2306,34 @@ function kolkataDateParts(value: Date) {
   return Object.fromEntries(parts.map((part) => [part.type, part.value]));
 }
 
-function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
+function calendarDateKey(value: string) {
+  const parts = kolkataDateParts(new Date(value));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, onFocusDateApplied }: {
   setPage: (page: Page) => void;
   properties: CrmProperty[];
   reloadKey: number;
   onChanged: () => void;
+  focusDate: string | null;
+  onFocusDateApplied: () => void;
 }) {
   const todayParts = kolkataDateParts(new Date());
   const todayKey = `${todayParts.year}-${todayParts.month}-${todayParts.day}`;
-  const [month, setMonth] = useState(() => new Date(Date.UTC(Number(todayParts.year), Number(todayParts.month) - 1, 1)));
-  const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [month, setMonth] = useState(() => {
+    const [focusYear, focusMonth] = focusDate?.split("-").map(Number) || [];
+    return new Date(Date.UTC(
+      focusYear || Number(todayParts.year),
+      (focusMonth || Number(todayParts.month)) - 1,
+      1,
+    ));
+  });
+  const [selectedDate, setSelectedDate] = useState(focusDate || todayKey);
   const [events, setEvents] = useState<CalendarItem[]>([]);
+  const [upcomingEvents, setUpcomingEvents] = useState<CalendarItem[]>([]);
+  const [upcomingLoading, setUpcomingLoading] = useState(true);
+  const [upcomingError, setUpcomingError] = useState("");
   const [employees, setEmployees] = useState<CrmEmployee[]>([]);
   const [leads, setLeads] = useState<CrmLead[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2324,6 +2342,8 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
   const [editingEvent, setEditingEvent] = useState<CalendarItem | null>(null);
   const [viewingItem, setViewingItem] = useState<CalendarItem | null>(null);
   const [saving, setSaving] = useState(false);
+  const [eventTypeFilter, setEventTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const crmProperties = properties.filter((property) => !property.is_demo);
   const year = month.getUTCFullYear();
   const monthIndex = month.getUTCMonth();
@@ -2355,6 +2375,22 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
 
   useEffect(() => {
     let active = true;
+    const start = `${todayKey}T00:00:00+05:30`;
+    const end = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+    setUpcomingLoading(true);
+    listCalendarEvents(start, end).then((result) => {
+      if (active) {
+        setUpcomingEvents(result.events);
+        setUpcomingError("");
+      }
+    }).catch((loadError: unknown) => {
+      if (active) setUpcomingError(loadError instanceof Error ? loadError.message : "Unable to load upcoming events.");
+    }).finally(() => { if (active) setUpcomingLoading(false); });
+    return () => { active = false; };
+  }, [todayKey, reloadKey]);
+
+  useEffect(() => {
+    let active = true;
     Promise.all([listEmployees(), listLeads({ page: 1, limit: 100 })]).then(([employeeResult, leadResult]) => {
       if (!active) return;
       setEmployees(employeeResult.users);
@@ -2364,6 +2400,14 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
     });
     return () => { active = false; };
   }, [reloadKey]);
+
+  useEffect(() => {
+    if (!focusDate) return;
+    const [focusYear, focusMonth] = focusDate.split("-").map(Number);
+    setMonth(new Date(Date.UTC(focusYear, focusMonth - 1, 1)));
+    setSelectedDate(focusDate);
+    onFocusDateApplied();
+  }, [focusDate, onFocusDateApplied]);
 
   const monthTitle = new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }).format(month);
   const eventTime = (value: string) => new Intl.DateTimeFormat("en-IN", {
@@ -2376,12 +2420,33 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
     const parts = kolkataDateParts(new Date(value));
     return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
   };
-  const selectedDayEvents = events.filter((event) => {
-    const parts = kolkataDateParts(new Date(event.starts_at));
-    return `${parts.year}-${parts.month}-${parts.day}` === selectedDate;
-  });
+  const allEvents = Array.from(new Map(
+    [...events, ...upcomingEvents].map((item) => [`${item.source_type}-${item.id}`, item]),
+  ).values());
+  const eventStatus = (item: CalendarItem) => {
+    if (item.source_type === "calendar_event") return "team";
+    const status = (item.status || "").toLowerCase();
+    if (status.includes("cancel")) return "cancelled";
+    if (status.includes("complete")) return "completed";
+    if (status === "confirmed") return "confirmed";
+    return "pending";
+  };
+  const matchesFilters = (item: CalendarItem) => (
+    (eventTypeFilter === "all" || item.event_type === eventTypeFilter)
+    && (statusFilter === "all" || eventStatus(item) === statusFilter)
+  );
+  const selectedDayEvents = allEvents
+    .filter((item) => calendarDateKey(item.starts_at) === selectedDate && matchesFilters(item))
+    .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+  const upcomingPanelList = upcomingEvents
+    .filter((item) => Date.parse(item.starts_at) > Date.now()
+      && !["completed", "cancelled"].includes(eventStatus(item))
+      && matchesFilters(item))
+    .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at))
+    .slice(0, 5);
+  const visibleEventTypes = Array.from(new Set(allEvents.map((item) => item.event_type))).sort();
   const openNewEvent = (date = selectedDate) => {
-    setSelectedDate(date);
+    selectCalendarDate(date);
     setEditingEvent(null);
     setEventOpen(true);
   };
@@ -2437,14 +2502,29 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
     setEditingEvent(item);
     setEventOpen(true);
   };
-  const eventTone = (item: CalendarItem) => item.source_type === "site_visit"
-    ? "blue"
-    : item.event_type === "Follow-up" ? "green" : item.event_type === "Other" ? "amber" : "violet";
   const moveMonth = (offset: number) => {
     const nextMonth = new Date(Date.UTC(year, monthIndex + offset, 1));
     setMonth(nextMonth);
     setSelectedDate(`${nextMonth.getUTCFullYear()}-${String(nextMonth.getUTCMonth() + 1).padStart(2, "0")}-01`);
   };
+  const selectCalendarDate = (date: string) => {
+    const [selectedYear, selectedMonth] = date.split("-").map(Number);
+    setMonth(new Date(Date.UTC(selectedYear, selectedMonth - 1, 1)));
+    setSelectedDate(date);
+  };
+  const goToToday = () => {
+    setMonth(new Date(Date.UTC(Number(todayParts.year), Number(todayParts.month) - 1, 1)));
+    setSelectedDate(todayKey);
+  };
+  const eventTooltip = (item: CalendarItem) => [
+    `${eventTime(item.starts_at)} · ${item.title}`,
+    item.lead_name ? `Customer: ${item.lead_name}` : "",
+    item.property_name ? `Property: ${item.property_name}` : "",
+    item.property_location ? `Location: ${item.property_location}` : "",
+    `Status: ${item.status || item.event_type}`,
+    item.assigned_to_name ? `Assigned to: ${item.assigned_to_name}` : "",
+    item.description || "",
+  ].filter(Boolean).join("\n");
 
   return <div className="page">
     <PageHead eyebrow="SCHEDULE · ASIA/KOLKATA" title="Calendar" text="Schedule team events alongside CRM site visits." action={<Button icon="plus" onClick={() => openNewEvent()}>Schedule event</Button>} />
@@ -2455,35 +2535,90 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged }: {
           <div><button aria-label="Previous month" onClick={() => moveMonth(-1)}><Icon name="arrow" size={16} /></button><h3>{monthTitle}</h3><button aria-label="Next month" onClick={() => moveMonth(1)}><Icon name="arrow" size={16} /></button></div>
           <span className="calendar-timezone">Asia/Kolkata</span>
         </div>
+        <div className="calendar-toolbar">
+          <div className="calendar-filters">
+            <Button secondary onClick={goToToday}>Today</Button>
+            <label>Event type<select value={eventTypeFilter} onChange={(event) => setEventTypeFilter(event.target.value)}>
+              <option value="all">All event types</option>
+              {visibleEventTypes.map((type) => <option value={type} key={type}>{type}</option>)}
+            </select></label>
+            <label>Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="team">Team event</option>
+            </select></label>
+          </div>
+          <div className="calendar-legend" aria-label="Event status legend">
+            {([
+              ["pending", "Pending"],
+              ["confirmed", "Confirmed"],
+              ["completed", "Completed"],
+              ["cancelled", "Cancelled"],
+              ["team", "Team event"],
+            ] as const).map(([tone, label]) => <span key={tone}><i className={`calendar-status-dot calendar-status-${tone}`}/>{label}</span>)}
+          </div>
+        </div>
         <div className="weekdays">{["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"].map((day) => <span key={day}>{day}</span>)}</div>
-        <div className="calendar-grid">
+        <div className="calendar-grid" key={`${year}-${monthIndex}`}>
           {days.map((date) => {
             const key = dateKey(date);
-            const dayEvents = events.filter((item) => eventDateTime(item.starts_at).date === key);
+            const dayEvents = allEvents.filter((item) => calendarDateKey(item.starts_at) === key);
+            const visibleDayEvents = dayEvents.filter(matchesFilters);
             const inMonth = date.getUTCMonth() === monthIndex;
-            return <div key={key} className={`${inMonth ? "" : "muted"} ${key === todayKey ? "today" : ""} ${key === selectedDate ? "selected-day" : ""}`} onClick={() => setSelectedDate(key)}>
-              <button className="calendar-day-number" onClick={(clickEvent) => { clickEvent.stopPropagation(); openNewEvent(key); }}>{date.getUTCDate()}</button>
-              {dayEvents.slice(0, 3).map((item) => <button key={`${item.source_type}-${item.id}`} className={`event calendar-event ${eventTone(item)}`} title={`${eventTime(item.starts_at)} ${item.title}`} onClick={(clickEvent) => { clickEvent.stopPropagation(); openCalendarItem(item); }}>
-                <span>{eventTime(item.starts_at)}</span> {item.title}
+            return <div key={key} className={`${inMonth ? "" : "muted"} ${key === todayKey ? "today" : ""} ${key === selectedDate ? "selected-day" : ""}`} onClick={() => selectCalendarDate(key)}>
+              <div className="calendar-day-heading">
+                <button className="calendar-day-number" onClick={(clickEvent) => { clickEvent.stopPropagation(); openNewEvent(key); }}>{date.getUTCDate()}</button>
+                {key === todayKey && <span className="calendar-today-count" aria-label={`${dayEvents.length} events today`}>{dayEvents.length}</span>}
+              </div>
+              {visibleDayEvents.slice(0, 3).map((item) => <button
+                type="button"
+                key={`${item.source_type}-${item.id}`}
+                className={`event calendar-event calendar-status-${eventStatus(item)}`}
+                title={eventTooltip(item)}
+                onClick={(clickEvent) => { clickEvent.stopPropagation(); openCalendarItem(item); }}
+              >
+                <span className="calendar-event-main"><time>{eventTime(item.starts_at)}</time><b>{item.lead_name || item.title}</b></span>
+                <span className="calendar-event-property">{item.property_name || (item.source_type === "calendar_event" ? item.event_type : "Property not linked")}</span>
               </button>)}
-              {dayEvents.length > 3 && <span className="calendar-more">+{dayEvents.length - 3} more</span>}
+              <div className="calendar-mobile-dots" aria-hidden="true">
+                {visibleDayEvents.slice(0, 4).map((item) => <i className={`calendar-status-${eventStatus(item)}`} key={`${item.source_type}-${item.id}`}/>)}
+              </div>
+              {visibleDayEvents.length > 3 && <button type="button" className="calendar-more" onClick={(clickEvent) => { clickEvent.stopPropagation(); selectCalendarDate(key); }}>+{visibleDayEvents.length - 3} more</button>}
             </div>;
           })}
         </div>
         {loading && <div className="booking-empty">Loading calendar events...</div>}
       </section>
-      <aside className="calendar-side card">
-        <span className="section-kicker">SCHEDULE</span>
-        <h3>{new Date(`${selectedDate}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
-        <div className="calendar-agenda">
-          {selectedDayEvents.map((item) => <button className="calendar-agenda-item" key={`${item.source_type}-${item.id}`} onClick={() => openCalendarItem(item)}>
-            <i className={eventTone(item)} />
-            <time>{eventTime(item.starts_at)}</time>
-            <span><b>{item.title}</b><small>{item.status || item.event_type} · {item.assigned_to_name || item.property_name || "No assignee"}</small></span>
-          </button>)}
-          {!loading && selectedDayEvents.length === 0 && <div className="calendar-empty">No events scheduled for this date.</div>}
-        </div>
-        <Button secondary onClick={() => openNewEvent()}>Add event on this date</Button>
+      <aside className="calendar-side card" key={selectedDate}>
+        <section className="calendar-panel-section">
+          <span className="section-kicker">SELECTED DATE</span>
+          <h3>{new Date(`${selectedDate}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
+          <div className="calendar-agenda">
+            {selectedDayEvents.map((item) => <button className={`calendar-agenda-item calendar-status-${eventStatus(item)}`} key={`${item.source_type}-${item.id}`} title={eventTooltip(item)} onClick={() => openCalendarItem(item)}>
+              <i className={`calendar-status-dot calendar-status-${eventStatus(item)}`} />
+              <time>{eventTime(item.starts_at)}</time>
+              <span><b>{item.lead_name || item.title}</b><small>{item.property_name || item.event_type} · {item.status || item.event_type}{item.assigned_to_name ? ` · ${item.assigned_to_name}` : ""}</small></span>
+            </button>)}
+            {!loading && selectedDayEvents.length === 0 && <div className="calendar-empty">No matching events on this date.</div>}
+          </div>
+          <Button secondary onClick={() => openNewEvent()}>Add event on this date</Button>
+        </section>
+        <section className="calendar-panel-section calendar-upcoming">
+          <div className="calendar-upcoming-heading"><div><span className="section-kicker">UP NEXT</span><h3>Upcoming</h3></div><span>Next 5 events</span></div>
+          <div className="calendar-agenda">
+            {upcomingPanelList.map((item) => <button className={`calendar-agenda-item calendar-status-${eventStatus(item)}`} key={`${item.source_type}-${item.id}`} title={eventTooltip(item)} onClick={() => selectCalendarDate(calendarDateKey(item.starts_at))}>
+              <i className={`calendar-status-dot calendar-status-${eventStatus(item)}`} />
+              <time>{eventTime(item.starts_at)}</time>
+              <span><b>{item.lead_name || item.title}</b><small>{new Date(item.starts_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })} · {item.property_name || item.event_type}</small></span>
+            </button>)}
+            {upcomingError && <p className="auth-error" role="alert">{upcomingError}</p>}
+            {!upcomingLoading && !upcomingError && upcomingPanelList.length === 0 && <div className="calendar-empty">No upcoming events.</div>}
+            {upcomingLoading && <div className="calendar-empty">Loading upcoming events...</div>}
+          </div>
+        </section>
         <Button secondary onClick={() => setPage("Bookings")}>Open site visits</Button>
       </aside>
     </div>
@@ -4791,6 +4926,47 @@ function SiteVisitNotificationToast({
   </div>;
 }
 
+function CalendarVisitReminderToast({
+  item,
+  onView,
+  onDismiss,
+}: {
+  item: CalendarItem;
+  onView: () => void;
+  onDismiss: () => void;
+}) {
+  const minutesUntilVisit = Math.max(1, Math.ceil((Date.parse(item.starts_at) - Date.now()) / 60_000));
+  const visitTime = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(item.starts_at));
+  const statusLabel = item.status === "Confirmed" ? "Confirmed" : "Pending";
+  return <div className="site-visit-toast calendar-reminder-toast" role="status" aria-live="polite">
+    <article className="site-visit-notification compact calendar-reminder">
+      <header className="site-visit-notification-head">
+        <div className="site-visit-notification-brand">X</div>
+        <div><b>UPCOMING SITE VISIT</b><span>Starts in {minutesUntilVisit} minute{minutesUntilVisit === 1 ? "" : "s"}</span></div>
+        <button type="button" className="site-visit-dismiss" aria-label="Dismiss reminder" onClick={onDismiss}><Icon name="close"/></button>
+      </header>
+      <div className="site-visit-customer">
+        <Avatar initials={(item.lead_name || item.title).split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}/>
+        <div><b>{item.lead_name || item.title}</b><span>{item.assigned_to_name || "No employee assigned"}</span></div>
+        <Badge tone={statusLabel === "Confirmed" ? "green" : "amber"}>{statusLabel}</Badge>
+      </div>
+      <div className="site-visit-property">
+        <b>{item.property_name || "Property details unavailable"}</b>
+        <span><Icon name="calendar"/>{visitTime} IST</span>
+        {item.property_location && <span><Icon name="pin"/>{item.property_location}</span>}
+      </div>
+      <footer className="site-visit-notification-actions">
+        <button type="button" className="takeover" onClick={onView}>View</button>
+        <button type="button" onClick={onDismiss}>Dismiss</button>
+      </footer>
+    </article>
+  </div>;
+}
+
 function NotificationDetailsDialog({
   item,
   error,
@@ -5636,6 +5812,8 @@ function App() {
   const [conversationTarget,setConversationTarget]=useState<string|null>(null);
   const [conversationTargetChannel,setConversationTargetChannel]=useState<ConversationChannel|null>(null);
   const [siteVisitTarget,setSiteVisitTarget]=useState<string|null>(null);
+  const [calendarFocusDate,setCalendarFocusDate]=useState<string|null>(null);
+  const [activeCalendarReminder,setActiveCalendarReminder]=useState<CalendarItem|null>(null);
   const fallbackAudioContextRef=useRef<AudioContext|null>(null);
   const notificationSoundManagerRef=useRef<NotificationSoundManager|null>(null);
   const soundReadyRef=useRef(false);
@@ -5645,6 +5823,8 @@ function App() {
   const pendingNotificationCountRef=useRef(0);
   const notificationPollInitializedRef=useRef(false);
   const dismissedNotificationIdsRef=useRef(new Set<string>());
+  const calendarReminderSeenIdsRef=useRef(new Set<string>());
+  const activeCalendarReminderRef=useRef<CalendarItem|null>(null);
   const soundVolumeRef=useRef(72);
   const soundTestSequenceRef=useRef(0);
   const [pendingNotificationCount, setPendingNotificationCount] = useState(0);
@@ -5938,6 +6118,78 @@ function App() {
       socket.disconnect();
     };
   }, [user]);
+  useEffect(() => {
+    if (!user) {
+      calendarReminderSeenIdsRef.current.clear();
+      activeCalendarReminderRef.current = null;
+      setActiveCalendarReminder(null);
+      return undefined;
+    }
+
+    const storageKey = `shinecorex.notifications.${user.id}.calendar-reminders`;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      calendarReminderSeenIdsRef.current = new Set(
+        Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [],
+      );
+    } catch (error) {
+      console.error("Could not read saved calendar reminder state.", error);
+      calendarReminderSeenIdsRef.current.clear();
+    }
+    activeCalendarReminderRef.current = null;
+    setActiveCalendarReminder(null);
+
+    let active = true;
+    let loading = false;
+    const refresh = async () => {
+      if (loading) return;
+      loading = true;
+      const now = Date.now();
+      try {
+        const result = await listCalendarEvents(
+          new Date(now).toISOString(),
+          new Date(now + VISIT_REMINDER_WINDOW_MS).toISOString(),
+        );
+        if (!active || activeCalendarReminderRef.current) return;
+        const reminder = result.events.find((event) => (
+          !calendarReminderSeenIdsRef.current.has(event.id)
+          && isVisitReminderDue(event, now)
+        ));
+        if (!reminder) return;
+
+        activeCalendarReminderRef.current = reminder;
+        setActiveCalendarReminder(reminder);
+      } catch (error) {
+        if (active) console.error("Could not check upcoming site visit reminders.", error);
+      } finally {
+        loading = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user]);
+  useEffect(() => {
+    if (!user || activeToast || !activeCalendarReminder) return;
+    const reminderId = activeCalendarReminder.id;
+    if (calendarReminderSeenIdsRef.current.has(reminderId)) return;
+    calendarReminderSeenIdsRef.current.add(reminderId);
+    try {
+      localStorage.setItem(
+        `shinecorex.notifications.${user.id}.calendar-reminders`,
+        JSON.stringify(Array.from(calendarReminderSeenIdsRef.current).slice(-500)),
+      );
+    } catch (error) {
+      console.error("Could not save calendar reminder state.", error);
+    }
+    notificationSoundManagerRef.current?.playOnce(
+      `calendar-visit:${reminderId}`,
+      soundVolumeRef.current / 100,
+    );
+  }, [user, activeToast, activeCalendarReminder]);
   const notificationPreferenceKey=(name:string)=>`shinecorex.notifications.${user?.id || "anonymous"}.${name}`;
   const initializeSound=async(test:boolean)=>{
     try {
@@ -6069,6 +6321,19 @@ function App() {
     catch(error) { console.error("Could not save dismissed notification state.",error); }
     setActiveToast((current)=>current?.id===item.id?null:current);
   };
+  const dismissCalendarReminder=()=>{
+    const reminder=activeCalendarReminderRef.current;
+    if(reminder) stopNotificationSound(`calendar-visit:${reminder.id}`);
+    activeCalendarReminderRef.current=null;
+    setActiveCalendarReminder(null);
+  };
+  const viewCalendarReminder=()=>{
+    const reminder=activeCalendarReminderRef.current;
+    if(!reminder) return;
+    setCalendarFocusDate(calendarDateKey(reminder.starts_at));
+    setPage("Calendar");
+    dismissCalendarReminder();
+  };
   const viewNotificationDetails=async(item:CrmNotification)=>{
     stopNotificationSound(item.id);
     setNotificationDetails({
@@ -6158,7 +6423,7 @@ function App() {
   };
   const content:Record<Page,ReactNode>={
     Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)} soundReady={soundReady} soundError={soundError} onEnableSound={()=>toggleSound(true)}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated}/>,
-    Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
+    Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} focusDate={calendarFocusDate} onFocusDateApplied={()=>setCalendarFocusDate(null)}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
     Communication:<Communication key={`${conversationTargetChannel || "live_chat"}:${conversationTarget || "communication"}`} user={user} initialConversationId={conversationTarget} initialConversationChannel={conversationTargetChannel} setPage={setPage}/>, Employees:<Employees user={user} reloadKey={reloadKey} onChanged={onCreated}/>, Activity:<Activity/>, Reports:<Reports/>, Notifications:<Notifications
       currentUserId={user.id}
       isAdmin={user.role==="admin"}
@@ -6193,7 +6458,7 @@ function App() {
     {mobileOpen&&<button className="mobile-scrim" onClick={()=>setMobileOpen(false)}/>}
     {modal&&<Modal type={modal} close={closeModal} onCreated={onCreated} properties={propertyOptions} property={editingProperty ?? undefined}/>}
     {telegramEmployeeLinkOpen&&<TelegramEmployeeLinkDialog close={()=>setTelegramEmployeeLinkOpen(false)}/>}
-    {activeToast&&<SiteVisitNotificationToast
+    {activeToast ? <SiteVisitNotificationToast
       item={activeToast}
       currentUserId={user.id}
       isAdmin={user.role==="admin"}
@@ -6204,6 +6469,10 @@ function App() {
       onAcknowledge={acknowledgeNotification}
       onConfirmCallbackTime={confirmCallbackTimeRequest}
       onDismiss={dismissToast}
+    /> : activeCalendarReminder && <CalendarVisitReminderToast
+      item={activeCalendarReminder}
+      onView={viewCalendarReminder}
+      onDismiss={dismissCalendarReminder}
     />}
     {notificationDetails&&<NotificationDetailsDialog
       item={notificationDetails}
