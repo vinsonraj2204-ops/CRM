@@ -1,4 +1,4 @@
-import { FormEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { io } from "socket.io-client";
 import "./auth.css";
 import { CompanyLogo } from "./CompanyLogo";
@@ -2900,6 +2900,29 @@ function communicationTime(value: string) {
       }).format(date);
 }
 
+function communicationMessageTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date);
+}
+
+function communicationDate(value: number) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(date);
+}
+
 function formatINR(value: number) {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -3897,19 +3920,18 @@ function Communication({ user, initialConversationId, initialConversationChannel
         ? <Button secondary onClick={() => setPage("Settings")}>Telegram bot settings</Button>
         : undefined}/>
     {channel === "email" && <div className="communication-email-toolbar card">
-      <div role="tablist" aria-label="Communication and email views">
-        {communicationChannels.map((item) => <button
-          type="button"
-          role="tab"
-          aria-selected={channel === item.id}
-          className={channel === item.id ? "active" : ""}
-          key={item.id}
-          onClick={() => { setChannel(item.id); if (item.id === "email") setEmailView("recent"); }}
-        >{item.label}</button>)}
-        <button type="button" role="tab" aria-selected={emailView === "recent"} className={emailView === "recent" ? "active" : ""} onClick={() => setEmailView("recent")}>Recent Emails</button>
-        <button type="button" role="tab" aria-selected={emailView === "conversations"} className={emailView === "conversations" ? "active" : ""} onClick={() => setEmailView("conversations")}>Email Conversations</button>
+      <div className="communication-email-tabs" role="tablist" aria-label="Email views">
+        <button type="button" role="tab" aria-selected={emailView === "recent"} className={emailView === "recent" ? "active" : ""} onClick={() => setEmailView("recent")}>Recent</button>
+        <button type="button" role="tab" aria-selected={emailView === "conversations"} className={emailView === "conversations" ? "active" : ""} onClick={() => setEmailView("conversations")}>Conversations</button>
       </div>
-      <Button icon="mail" onClick={() => setComposeOpen(true)}>Compose Mail</Button>
+      <div className="communication-email-actions">
+        <select value={channel} onChange={(event) => setChannel(event.target.value as ConversationChannel)} aria-label="Switch communication channel">
+          <option value="email">Email</option>
+          <option value="live_chat">Live chat</option>
+          <option value="telegram">Telegram</option>
+        </select>
+        <Button icon="mail" onClick={() => setComposeOpen(true)}>Compose</Button>
+      </div>
     </div>}
     {channel === "email" && emailView === "recent"
       ? <RecentEmails user={user} refreshKey={emailRefresh}/>
@@ -3925,7 +3947,6 @@ function Communication({ user, initialConversationId, initialConversationChannel
               className={channel === item.id ? "active" : ""}
               onClick={() => setChannel(item.id)}
             >
-              {item.id === "telegram" && <Icon name="arrow" size={14}/>}
               {item.id !== "telegram" && <Icon name={item.id === "email" ? "mail" : "chat"} size={15}/>}
               {item.label}
             </button>)}
@@ -3983,10 +4004,11 @@ function Communication({ user, initialConversationId, initialConversationChannel
             onClick={() => setSelectedId(conversation.id)}
           >
             <div className="online-avatar"><Avatar initials={initials(conversation.customer_name)}/></div>
-            <div><b>{conversation.customer_name}</b><div className="conversation-preview">{conversation.last_message ? <ReadableData value={conversation.last_message} compact emptyText="No messages yet" /> : "No messages yet"}</div></div>
-            <span className="conversation-meta" title={`Last activity ${communicationTime(conversation.last_activity)}${conversation.unread_count > 0 ? ` · ${conversation.unread_count} unread` : ""}`}>
-              {conversation.unread_count > 0 && <em aria-hidden="true"/>}
-            </span>
+            <div className="conversation-content">
+              <div className="conversation-topline"><b>{conversation.customer_name}</b><time>{communicationTime(conversation.last_activity)}</time></div>
+              <div className="conversation-preview">{conversation.last_message ? <ReadableData value={conversation.last_message} compact emptyText="No messages yet" /> : "No messages yet"}</div>
+            </div>
+            {conversation.unread_count > 0 && <span className="conversation-unread-badge" aria-label={`${conversation.unread_count} unread messages`}>{conversation.unread_count > 99 ? "99+" : conversation.unread_count}</span>}
           </button>)}
         </div>
       </aside>
@@ -3999,15 +4021,22 @@ function Communication({ user, initialConversationId, initialConversationChannel
           </header>
           {detailError && <div className="communication-alert" role="alert">{detailError}</div>}
           <div className="messages" aria-live="polite" onScroll={handleMessagesScroll} ref={messagesContainerRef}>
-            <div className="comm-history-label">Conversation history</div>
             {detailLoading && <div className="communication-state">Loading messages...</div>}
             {!detailLoading && messages.length === 0 && !detailError && <div className="communication-state">No messages in this conversation yet.</div>}
-            {timeline.map((item) => {
+            {timeline.map((item, index) => {
+              const date = communicationDate(item.timestamp);
+              const previousDate = index > 0 ? communicationDate(timeline[index - 1].timestamp) : "";
+              const dateSeparator = date && date !== previousDate
+                ? <div className="conversation-date-separator"><span>{date}</span></div>
+                : null;
               if (item.type === "control_event") {
-                return <div className="comm-history-label" key={item.id}>
-                  <span>{describeConversationControlEvent(item.event)}</span>
-                  <time>{communicationTime(item.event.created_at)}</time>
-                </div>;
+                return <Fragment key={item.id}>
+                  {dateSeparator}
+                  <div className="comm-history-label">
+                    <span>{describeConversationControlEvent(item.event)}</span>
+                    <time>{communicationMessageTime(item.event.created_at)}</time>
+                  </div>
+                </Fragment>;
               }
               const messageItem = item.message;
               const outgoing = messageItem.role.toLowerCase() === "employee";
@@ -4016,37 +4045,40 @@ function Communication({ user, initialConversationId, initialConversationChannel
               const deliveryLabel = deliveryStatus === "sending" ? "Sending"
                 : deliveryStatus === "failed" ? "Failed to send"
                   : deliveryStatus === "sent" ? "Delivered" : messageItem.delivery_status;
-              return <div className={`bubble ${outgoing ? "outgoing" : "incoming"}`} key={item.id}>
-                <div className="comm-message-meta">
-                  <span className="comm-message-identity">
-                    {outgoing && messageItem.sender_name && <Avatar
-                      initials={initials(messageItem.sender_name)}
-                      imageUrl={messageItem.sender_profile_image_url}
-                      size="sm"
-                    />}
-                    {messageItem.sender_name && <strong className="message-sender">{messageItem.sender_name}</strong>}
-                  </span>
-                  <time>{communicationTime(messageItem.occurred_at)}{deliveryLabel ? ` · ${deliveryLabel}` : ""}</time>
+              return <Fragment key={item.id}>
+                {dateSeparator}
+                <div className={`bubble ${outgoing ? "outgoing" : "incoming"}`}>
+                  <div className="comm-message-meta">
+                    <span className="comm-message-identity">
+                      {outgoing && messageItem.sender_name && <Avatar
+                        initials={initials(messageItem.sender_name)}
+                        imageUrl={messageItem.sender_profile_image_url}
+                        size="sm"
+                      />}
+                      {messageItem.sender_name && <strong className="message-sender">{messageItem.sender_name}</strong>}
+                    </span>
+                    <time>{communicationMessageTime(messageItem.occurred_at)}{deliveryLabel ? ` · ${deliveryLabel}` : ""}</time>
+                  </div>
+                  {channel === "email" && messageItem.metadata?.email && <small className="email-message-details">
+                    {messageItem.role.toLowerCase() === "customer" && messageItem.metadata.email.from_email
+                      ? `From ${messageItem.metadata.email.from_email} · `
+                      : ""}
+                    {messageItem.metadata.email.recipient ? `To ${messageItem.metadata.email.recipient} · ` : ""}
+                    {messageItem.metadata.email.subject}
+                  </small>}
+                  <ReadableData value={messageItem.content} compact className="message-content" />
+                  {messageItem.metadata?.attachments?.map((attachment, index) => <button
+                    type="button"
+                    className="telegram-message-attachment"
+                    key={`${messageItem.id}-${index}`}
+                    disabled={!attachment.file_id && !attachment.gmail_attachment_id}
+                    onClick={() => void downloadAttachment(selected.id, messageItem, index, attachment.file_name || "telegram-attachment")}
+                  >
+                    <span>{attachment.file_name || "Telegram attachment"}</span>
+                    <small>{attachment.file_size ? `${(attachment.file_size / 1024).toFixed(0)} KB · ` : ""}{attachment.file_id ? "Download" : "Unavailable"}</small>
+                  </button>)}
                 </div>
-                {channel === "email" && messageItem.metadata?.email && <small className="email-message-details">
-                  {messageItem.role.toLowerCase() === "customer" && messageItem.metadata.email.from_email
-                    ? `From ${messageItem.metadata.email.from_email} · `
-                    : ""}
-                  {messageItem.metadata.email.recipient ? `To ${messageItem.metadata.email.recipient} · ` : ""}
-                  {messageItem.metadata.email.subject}
-                </small>}
-                <ReadableData value={messageItem.content} compact className="message-content" />
-                {messageItem.metadata?.attachments?.map((attachment, index) => <button
-                  type="button"
-                  className="telegram-message-attachment"
-                  key={`${messageItem.id}-${index}`}
-                  disabled={!attachment.file_id && !attachment.gmail_attachment_id}
-                  onClick={() => void downloadAttachment(selected.id, messageItem, index, attachment.file_name || "telegram-attachment")}
-                >
-                  <span>{attachment.file_name || "Telegram attachment"}</span>
-                  <small>{attachment.file_size ? `${(attachment.file_size / 1024).toFixed(0)} KB · ` : ""}{attachment.file_id ? "Download" : "Unavailable"}</small>
-                </button>)}
-              </div>;
+              </Fragment>;
             })}
           </div>
           {showJumpToLatest && <button
@@ -4055,51 +4087,48 @@ function Communication({ user, initialConversationId, initialConversationChannel
             onClick={scrollToLatest}
           >New messages - Jump to latest</button>}
           {actionError && <div className="communication-alert" role="alert">{actionError}</div>}
-          <form className="message-form" onSubmit={sendReply}>
-            {channel === "telegram" && <>
-              <input
-                ref={telegramFileInputRef}
-                type="file"
-                className="telegram-file-input"
-                onChange={(event) => {
-                  const file = event.target.files?.[0] || null;
-                  if (file && file.size > 20 * 1024 * 1024) {
-                    setActionError("Telegram attachments must be 20 MB or smaller.");
-                    event.target.value = "";
-                    return;
-                  }
-                  setActionError("");
-                  setTelegramFile(file);
-                }}
-                aria-label="Choose Telegram attachment"
-              />
-              <button
-                type="button"
-                className="telegram-attach-button"
-                onClick={() => telegramFileInputRef.current?.click()}
-                disabled={!canReply || busy === "send"}
-                aria-label={telegramFile ? "Change attachment" : "Attach a file"}
-                title={telegramFile ? "Change attachment" : "Attach a file"}
-              >{telegramFile ? "Change" : "Attach"}</button>
-              {telegramFile && <span className="telegram-pending-file" title={telegramFile.name}>{telegramFile.name}</span>}
-            </>}
-            <input value={message} onChange={(event) => setMessage(event.target.value)} placeholder={channel === "email" ? "Write an email reply..." : telegramFile ? "Add an optional caption..." : "Type a message..."} aria-label={telegramFile ? "Add a caption" : "Write a reply"} disabled={!canReply || busy === "send"}/>
-            <button type="submit" className="send" disabled={!canReply || busy === "send" || (!message.trim() && !telegramFile)}>{busy === "send" ? "Sending..." : telegramFile ? "Send file" : "Send"} <Icon name="arrow" size={14}/></button>
-          </form>
-          {!canReply && <small className="communication-inline-error">
-            {selected.control_mode === "ai"
-            ? "Take over this conversation before replying."
-            : selected.waiting_for_employee
-              ? "Waiting for an employee to take over."
-              : `Only ${selected.assigned_to_name || "the assigned employee"} can reply to this conversation.`}
-          </small>}
-          {!canReply && takeoverAction && canTakeOver && <div className="communication-reply-takeover">
-            <Button secondary disabled={busy !== ""} onClick={takeOver}>
-              {busy === "control"
-                ? channel === "telegram" ? "Updating…" : "Taking over..."
-                : "Take over & reply"}
-            </Button>
-          </div>}
+          {canReply
+            ? <form className="message-form" onSubmit={sendReply}>
+              {channel === "telegram" && <>
+                <input
+                  ref={telegramFileInputRef}
+                  type="file"
+                  className="telegram-file-input"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0] || null;
+                    if (file && file.size > 20 * 1024 * 1024) {
+                      setActionError("Telegram attachments must be 20 MB or smaller.");
+                      event.target.value = "";
+                      return;
+                    }
+                    setActionError("");
+                    setTelegramFile(file);
+                  }}
+                  aria-label="Choose Telegram attachment"
+                />
+                <button
+                  type="button"
+                  className="telegram-attach-button"
+                  onClick={() => telegramFileInputRef.current?.click()}
+                  disabled={busy === "send"}
+                  aria-label={telegramFile ? "Change attachment" : "Attach a file"}
+                  title={telegramFile ? "Change attachment" : "Attach a file"}
+                >{telegramFile ? "Change" : "Attach"}</button>
+                {telegramFile && <span className="telegram-pending-file" title={telegramFile.name}>{telegramFile.name}</span>}
+              </>}
+              <input value={message} onChange={(event) => setMessage(event.target.value)} placeholder={channel === "email" ? "Write an email reply..." : telegramFile ? "Add an optional caption..." : "Type a message..."} aria-label={telegramFile ? "Add a caption" : "Write a reply"} disabled={busy === "send"}/>
+              <button type="submit" className="send" disabled={busy === "send" || (!message.trim() && !telegramFile)}>{busy === "send" ? "Sending..." : telegramFile ? "Send file" : "Send"} <Icon name="arrow" size={14}/></button>
+            </form>
+            : <div className="message-takeover-bar">
+              <span>{selected.control_mode === "ai"
+                ? "AI is handling this conversation."
+                : selected.waiting_for_employee
+                  ? "Waiting for an employee to take over."
+                  : `Assigned to ${selected.assigned_to_name || "another employee"}.`}</span>
+              {takeoverAction && canTakeOver && <Button secondary disabled={busy !== ""} onClick={takeOver}>
+                {busy === "control" ? "Taking over..." : "Take over & reply"}
+              </Button>}
+            </div>}
         </> : <div className="communication-empty-detail">
           {listLoading ? "Loading conversations..." : "Select a conversation to view its messages."}
         </div>}
@@ -4107,21 +4136,29 @@ function Communication({ user, initialConversationId, initialConversationChannel
       <aside className="customer-panel">
         {selected ? <>
           <h4 className="customer-panel-title">Customer details</h4>
-          <div className="customer-profile"><Avatar initials={initials(selected.customer_name)} size="lg"/><h3>{selected.customer_name}</h3><Badge tone={statusTone(selected.status)}>{selected.status}</Badge></div>
-          <div className="contact-list">
-            {selected.email && <span><Icon name="mail"/>{selected.email}</span>}
-            {selected.phone && <span><Icon name="phone"/>{selected.phone}</span>}
+          <div className="customer-summary-card">
+            <Avatar initials={initials(selected.customer_name)} size="lg"/>
+            <div><h3>{selected.customer_name}</h3><Badge tone={statusTone(selected.status)}>{selected.status}</Badge></div>
           </div>
-          {selected.property_name && <div className="info-block property-info"><span>PROPERTY</span><b>{selected.property_name}</b></div>}
-          <div className="info-block"><span>ASSIGNED EMPLOYEE</span>
+          <section className="customer-detail-card">
+            <h5>Contact</h5>
+            {selected.phone && <div><Icon name="phone"/><span>{selected.phone}</span></div>}
+            {selected.email && <div><Icon name="mail"/><span>{selected.email}</span></div>}
+            {!selected.phone && !selected.email && <p>No contact information available.</p>}
+          </section>
+          <section className="customer-detail-card">
+            <h5>Property / Visit</h5>
+            <div><Icon name="building"/><span>{selected.property_name || "No property linked"}</span></div>
+          </section>
+          <section className="customer-detail-card assigned-employee-card">
+            <h5>Assigned employee</h5>
             <label className="assignment-select"><select value={selected.assigned_to ?? ""} onChange={(event) => changeAssignment(event.target.value)} disabled={busy !== "" || user.role !== "admin"} aria-label="Assign conversation to employee">
               <option value="">Unassigned</option>
               {selected.assigned_to && !employees.some((employee) => employee.id === selected.assigned_to) && <option value={selected.assigned_to}>{selected.assigned_to_name || "Current assignee"}</option>}
               {employees.map((employee) => <option value={employee.id} key={employee.id}>{employee.display_name}</option>)}
             </select></label>
             {employeesError && <small className="communication-inline-error" role="alert">{employeesError}</small>}
-          </div>
-          {actionError && <p className="communication-inline-error" role="alert">{actionError}</p>}
+          </section>
           <Button
             secondary
             disabled={busy !== "" || (channel === "telegram"
