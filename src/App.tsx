@@ -4,6 +4,7 @@ import "./auth.css";
 import { CompanyLogo } from "./CompanyLogo";
 import { acknowledgeNotification as acknowledgeCrmNotification, addTaskNote, apiRequest, assignNotification, AuthConfiguration, CalendarEventType, CalendarItem, composeEmail, confirmCallbackTime, confirmPasswordReset, connectTelegramBot, ConversationChannel, CrmActivity, CrmConversation, CrmConversationControlEvent, CrmConversationMessage, CrmCustomer, CrmDeal, CrmEmailHistoryItem, CrmEmployee, CrmLead, CrmNotification, CrmProperty, CrmReservation, CrmSiteVisit, CrmTask, CrmTaskNote, CrmUser, DashboardOverview, DealStage, DealSummary, getAuthConfiguration, GmailInboxStatus, ReservationPaymentStatus, ReservationStatus, TaskEmployeeSummary, TaskPriority, TaskStatus, createCalendarEvent, createDeal, createGmailAuthorization, createLeadTelegramLink, createReservation, createReservationTelegramLink, createSiteVisitTelegramLink, createTask, createTelegramEmployeeLinkCode, createTelegramTestSession, deleteDeal, disconnectGmailInbox, disconnectTelegramBot, downloadTelegramAttachment, getAccessToken, getApiOrigin, getCurrentUser, getDashboardOverview, getGmailInboxStatus, getPropertyById, getReportSummary, getTaskEmployeeSummaries, getTaskNotes, getTelegramConfiguration, getTelegramEmployeeLinkStatus, getTelegramTestSession, listActivity, listCalendarEvents, listConversationMessages, listConversations, listCustomers, listDealActivity, listDeals, listEmailHistory, listEmployees, listLeads, listNotifications, listProperties, listReservations, listSiteVisits, listTasks, login, markAllNotificationsRead, markEmailMessageRead, markNotificationRead, markNotificationViewed, registerAccount, registerTelegramWebhook, requestPasswordReset, resendEmailVerification, resendSiteVisitConfirmationEmail, retryCallbackEmail, retryEmailMessage, sendConversationMessage, sendTelegramAttachment, setAccessToken, syncGmailInbox, TelegramConfigurationStatus, TelegramEmployeeLinkCode, TelegramEmployeeLinkStatus, TelegramTestSession, TelegramWebhookStatus, takeOverConversation, takeOverNotification, testTelegramBot, unlinkTelegramEmployeeAccount, updateCalendarEvent, updateConversationControl, updateDeal, updateLead, updateReservation, updateTask, verifyEmailCode, verifyTelegramWebhook } from "./api";
 import { ReadableData } from "./ReadableData";
+import { isStructuredDetailsUnavailable } from "./readable-data";
 import {
   getConversationScrollAction,
   isNearBottom,
@@ -649,7 +650,7 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundRead
     <section className="reference-welcome">
       <div className="reference-welcome-art"/>
       <CompanyLogo variant="dark" className="dashboard-company-logo" />
-      <div className="reference-welcome-copy"><span>SALES WORKSPACE</span><h2>Welcome back, {employeeName || "Team"}.</h2><p>You have {metrics?.active_deal_count ?? 0} active deals. Review your pipeline and pick up the latest site visit requests.</p><button onClick={() => setPage("Bookings")}><Icon name="calendar" size={15}/> Review bookings <Icon name="arrow" size={14}/></button></div>
+      <div className="reference-welcome-copy"><span>SALES WORKSPACE</span><h2>Welcome back, {employeeName || "Team"}.</h2><p>You have {metrics?.active_deal_count ?? 0} active {metrics?.active_deal_count === 1 ? "deal" : "deals"}. Review your pipeline and pick up the latest site visit requests.</p><button onClick={() => setPage("Bookings")}><Icon name="calendar" size={15}/> Review bookings <Icon name="arrow" size={14}/></button></div>
     </section>
     <div className="reference-metrics">
       <Metric icon="users" label="Total leads" value={String(metrics?.lead_count ?? 0)} delta={`${metrics?.qualified_count ?? 0} qualified`} color="blue"/>
@@ -1602,7 +1603,6 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
                 ? <><b>{lead.site_visit_reference}</b><span className="booking-location">{lead.site_visit_status}{lead.site_visit_starts_at ? ` · ${new Date(lead.site_visit_starts_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}` : ""}</span></>
                 : "No booking yet"}</td>
             <td onClick={(event) => event.stopPropagation()}>
-              <Badge tone={lifecycleLabel(lead) === "Converted / Won" ? "green" : lifecycleLabel(lead) === "Property Booked" ? "violet" : "blue"}>{lifecycleLabel(lead)}</Badge>
               <select aria-label={`Change ${lead.customer_name} status`} value={lead.status} onChange={(event) => void updateStatus(lead, event.target.value)}>
                 {statuses.map((status) => <option key={status}>{status}</option>)}
               </select>
@@ -1640,30 +1640,17 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
           <footer><Button secondary onClick={() => setEditing(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving..." : "Save changes"}</Button></footer>
         </form> : <>
           <div className="lead-detail-grid">
-            <div><span>EMAIL</span><b>{selectedLead.email || "Not provided"}</b></div>
-            <div><span>PHONE</span><b>{selectedLead.phone}</b></div>
-            <div><span>INTERESTED PROPERTY</span><b>{selectedLead.property_name || "Not linked"}</b><small>{[selectedLead.property_type, selectedLead.property_location, selectedLead.property_city].filter(Boolean).join(" · ") || "No property details"}</small></div>
-            <div><span>PROPERTY PRICE</span><b>{selectedLead.property_price === null || selectedLead.property_price === undefined ? "Not available" : formatINR(selectedLead.property_price)}</b></div>
-            <div><span>BUDGET</span><b>{selectedLead.budget === null ? "Not provided" : formatINR(selectedLead.budget)}</b></div>
-            <div><span>LEAD SOURCE</span><b>{selectedLead.source}</b></div>
-            <div><span>STATUS</span><b>{lifecycleLabel(selectedLead)} · {selectedLead.status}</b></div>
+            <div><span>CONTACT</span><b>{[selectedLead.phone, selectedLead.email].filter(Boolean).join(" · ") || "Not provided"}</b></div>
+            <div><span>PROPERTY</span><b>{selectedLead.property_name || "Not linked"}</b></div>
+            <div><span>VISIT</span><b>{selectedLead.site_visit_starts_at ? `${new Date(selectedLead.site_visit_starts_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST${selectedLead.site_visit_status ? ` · ${selectedLead.site_visit_status}` : ""}` : selectedLead.site_visit_status || "Not scheduled"}</b></div>
+            <div><span>STATUS</span><b>{selectedLead.status}</b></div>
             <div><span>ASSIGNED EMPLOYEE</span><b>{selectedLead.assigned_to_name || "Unassigned"}</b></div>
-            <div><span>SITE VISIT</span><b>{selectedLead.site_visit_reference ? `${selectedLead.site_visit_reference} · ${selectedLead.site_visit_status}` : "Not scheduled"}</b></div>
-            <div><span>PROPERTY RESERVATION</span><b>{selectedLead.property_reservation_reference ? `${selectedLead.property_reservation_reference} · ${selectedLead.property_reservation_status}` : "Not booked"}</b></div>
-            <div><span>CREATED</span><b>{new Date(selectedLead.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST</b></div>
-            <div><span>LAST UPDATED</span><b>{new Date(selectedLead.updated_at || selectedLead.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST</b></div>
-            <div className="lead-detail-notes"><span>NOTES</span><ReadableData value={selectedLead.notes} emptyText="No notes added."/></div>
-            <div className="lead-detail-notes"><span>REQUIREMENTS</span><ReadableData value={selectedLead.requirements} emptyText="No requirements recorded." /></div>
           </div>
           <div className="site-visit-alert-settings">
             <Button type="button" secondary disabled={telegramLinkBusy} onClick={() => void generateLeadTelegramLink()}>
               {telegramLinkBusy ? "Generating link..." : "Send Telegram link"}
             </Button>
-            {telegramLink?.leadId === selectedLead.id && <div>
-              <input aria-label="Telegram customer link" readOnly value={telegramLink.link} />
-              <Button type="button" secondary onClick={() => void copyLeadTelegramLink()}>Copy link</Button>
-              <small>Expires {new Date(telegramLink.expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</small>
-            </div>}
+            {telegramLink?.leadId === selectedLead.id && <Button type="button" secondary onClick={() => void copyLeadTelegramLink()}>Copy Telegram link</Button>}
             {telegramLinkError && <p className="auth-error" role="alert">{telegramLinkError}</p>}
           </div>
           <footer>
@@ -3261,7 +3248,7 @@ function RecentEmails({ user, refreshKey }: { user: CrmUser; refreshKey: number 
         : !gmailStatus.schema_ready
           ? "Gmail inbox setup is blocked until CRM database migrations 032 and 033 are present."
           : !gmailStatus.oauth_configured
-            ? `Gmail is disconnected. Configure backend OAuth settings: ${gmailStatus.missing_settings.join(", ")}.`
+            ? "Gmail is not connected. Contact your administrator."
             : "Gmail is disconnected. Connect the company inbox to start read-only synchronization."
     : gmailStatusError || "Checking Gmail inbox configuration...";
   const statusLabel = (item: CrmEmailHistoryItem) => item.direction === "received"
@@ -3397,7 +3384,6 @@ function Communication({ user, initialConversationId, initialConversationChannel
   const [telegramFile, setTelegramFile] = useState<File | null>(null);
   const [busy, setBusy] = useState("");
   const [listRefresh, setListRefresh] = useState(0);
-  const [messageRefresh, setMessageRefresh] = useState(0);
   const [telegramStatus, setTelegramStatus] = useState<TelegramConfigurationStatus | null>(null);
   const [telegramChannelStatusLoading, setTelegramChannelStatusLoading] = useState(false);
   const [telegramChannelStatusError, setTelegramChannelStatusError] = useState("");
@@ -3405,6 +3391,7 @@ function Communication({ user, initialConversationId, initialConversationChannel
   const isNearBottomRef = useRef(true);
   const lastScrolledMessageIdRef = useRef<string | null>(null);
   const initialMessageLoadRef = useRef(true);
+  const messageCursorRef = useRef<{ conversationId: string; afterId?: string } | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const telegramFileInputRef = useRef<HTMLInputElement>(null);
   const selectedIdRef = useRef<string | null>(null);
@@ -3553,28 +3540,55 @@ function Communication({ user, initialConversationId, initialConversationChannel
       setDetail(null);
       setMessages([]);
       setControlEvents([]);
+      messageCursorRef.current = null;
       setDetailLoading(false);
       setDetailError("");
       return;
     }
     let active = true;
     let loading = false;
-    let cursor: string | undefined;
     let initial = true;
     setMessages([]);
     setDetail(null);
+    setControlEvents([]);
+    messageCursorRef.current = { conversationId: selectedId };
     setDetailLoading(true);
     setDetailError("");
     const load = async () => {
       if (loading) return;
       loading = true;
       try {
-        const result = await listConversationMessages(selectedId, cursor);
-        if (!active) return;
-        setDetail(result.conversation);
-        setMessages((current) => mergeConversationMessages(current, result.messages));
-        setControlEvents(result.control_events ?? []);
-        cursor = result.messages[result.messages.length - 1]?.id ?? cursor;
+        if (initial) {
+          let afterId: string | undefined;
+          let result: Awaited<ReturnType<typeof listConversationMessages>> | null = null;
+          const allMessages: CrmConversationMessage[] = [];
+          while (true) {
+            result = await listConversationMessages(selectedId, afterId, 100);
+            if (!active) return;
+            allMessages.push(...result.messages);
+            const lastMessageId = result.messages.at(-1)?.id;
+            if (!lastMessageId || lastMessageId === afterId) break;
+            afterId = lastMessageId;
+            if (result.messages.length < 100) break;
+          }
+          if (!result) return;
+          messageCursorRef.current = { conversationId: selectedId, afterId };
+          setDetail(result.conversation);
+          setMessages(mergeConversationMessages([], allMessages));
+          setControlEvents(result.control_events ?? []);
+          initial = false;
+          setDetailLoading(false);
+        } else {
+          const cursor = messageCursorRef.current;
+          if (!cursor || cursor.conversationId !== selectedId) return;
+          const result = await listConversationMessages(selectedId, cursor.afterId, 100);
+          if (!active) return;
+          const latestId = result.messages.at(-1)?.id;
+          if (latestId) messageCursorRef.current = { conversationId: selectedId, afterId: latestId };
+          setDetail(result.conversation);
+          setMessages((current) => mergeConversationMessages(current, result.messages));
+          setControlEvents(result.control_events ?? []);
+        }
         setDetailError("");
       } catch (error) {
         if (active) {
@@ -3584,7 +3598,6 @@ function Communication({ user, initialConversationId, initialConversationChannel
         }
       } finally {
         if (active && initial) setDetailLoading(false);
-        initial = false;
         loading = false;
       }
     };
@@ -3594,7 +3607,7 @@ function Communication({ user, initialConversationId, initialConversationChannel
       active = false;
       window.clearInterval(timer);
     };
-  }, [selectedId, messageRefresh, channel]);
+  }, [selectedId, channel]);
 
   useEffect(() => {
     if (channel !== "live_chat" && channel !== "telegram") return;
@@ -3706,12 +3719,10 @@ function Communication({ user, initialConversationId, initialConversationChannel
     try {
       await action();
       setListRefresh((value) => value + 1);
-      setMessageRefresh((value) => value + 1);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "The conversation could not be updated.");
       if (label === "control") {
         setListRefresh((value) => value + 1);
-        setMessageRefresh((value) => value + 1);
       }
     } finally {
       setBusy("");
@@ -3772,7 +3783,6 @@ function Communication({ user, initialConversationId, initialConversationChannel
     } finally {
       setBusy("");
       setListRefresh((value) => value + 1);
-      setMessageRefresh((value) => value + 1);
     }
   };
 
@@ -3826,7 +3836,6 @@ function Communication({ user, initialConversationId, initialConversationChannel
       const savedMessage = await sendConversationMessage(conversationId, content);
       if (selectedIdRef.current === conversationId) {
         setMessages((current) => reconcileOptimisticMessage(current, optimisticId, savedMessage));
-        setMessageRefresh((value) => value + 1);
       }
       setListRefresh((value) => value + 1);
     } catch (error) {
@@ -3888,7 +3897,15 @@ function Communication({ user, initialConversationId, initialConversationChannel
         ? <Button secondary onClick={() => setPage("Settings")}>Telegram bot settings</Button>
         : undefined}/>
     {channel === "email" && <div className="communication-email-toolbar card">
-      <div role="tablist" aria-label="Email views">
+      <div role="tablist" aria-label="Communication and email views">
+        {communicationChannels.map((item) => <button
+          type="button"
+          role="tab"
+          aria-selected={channel === item.id}
+          className={channel === item.id ? "active" : ""}
+          key={item.id}
+          onClick={() => { setChannel(item.id); if (item.id === "email") setEmailView("recent"); }}
+        >{item.label}</button>)}
         <button type="button" role="tab" aria-selected={emailView === "recent"} className={emailView === "recent" ? "active" : ""} onClick={() => setEmailView("recent")}>Recent Emails</button>
         <button type="button" role="tab" aria-selected={emailView === "conversations"} className={emailView === "conversations" ? "active" : ""} onClick={() => setEmailView("conversations")}>Email Conversations</button>
       </div>
@@ -3898,7 +3915,7 @@ function Communication({ user, initialConversationId, initialConversationChannel
       ? <RecentEmails user={user} refreshKey={emailRefresh}/>
       : <div className="chat-shell card">
       <div className="comm-channel-bar">
-        <div className="comm-channel-tabs" role="tablist" aria-label="Communication channels">
+        {channel !== "email" && <div className="comm-channel-tabs" role="tablist" aria-label="Communication channels">
           {communicationChannels.map((item) =>
             <button
               type="button"
@@ -3912,13 +3929,12 @@ function Communication({ user, initialConversationId, initialConversationChannel
               {item.id !== "telegram" && <Icon name={item.id === "email" ? "mail" : "chat"} size={15}/>}
               {item.label}
             </button>)}
-        </div>
+        </div>}
         <span className="comm-sync-status"><i/>Refreshes every 3s</span>
       </div>
       <aside className="conversation-list">
         <div className="conversation-head">
           <b>{channel === "email" ? "Email inbox" : channel === "telegram" ? "Telegram conversations" : "Conversations"}</b>
-          {channel === "email" && <Button secondary icon="mail" onClick={() => setComposeOpen(true)}>Compose mail</Button>}
         </div>
         {channel === "telegram" && user.role === "admin" && (
           telegramChannelStatusLoading
@@ -3935,8 +3951,15 @@ function Communication({ user, initialConversationId, initialConversationChannel
         )}
         <div className="search-box"><Icon name="search"/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations" aria-label="Search conversations"/></div>
         <div className="reference-inbox-tabs">
-          <button className={inboxFilter === "All" ? "active" : ""} onClick={() => setInboxFilter("All")}>All</button>
-          <button className={inboxFilter === "Unread" ? "active" : ""} onClick={() => setInboxFilter("Unread")}>Unread <span>{conversations.filter((item) => item.unread_count > 0).length}</span></button>
+          {channel === "email"
+            ? <select value={inboxFilter} onChange={(event) => setInboxFilter(event.target.value as typeof inboxFilter)} aria-label="Filter email conversations">
+              <option value="All">All email conversations</option>
+              <option value="Unread">Unread ({conversations.filter((item) => item.unread_count > 0).length})</option>
+            </select>
+            : <>
+              <button className={inboxFilter === "All" ? "active" : ""} onClick={() => setInboxFilter("All")}>All</button>
+              <button className={inboxFilter === "Unread" ? "active" : ""} onClick={() => setInboxFilter("Unread")}>Unread <span>{conversations.filter((item) => item.unread_count > 0).length}</span></button>
+            </>}
           <details className="conversation-filter-menu">
             <summary aria-label="Filter conversations" title="Filter conversations"><Icon name="filter" size={14}/></summary>
             <div className="conversation-filters">
@@ -3988,6 +4011,7 @@ function Communication({ user, initialConversationId, initialConversationChannel
               }
               const messageItem = item.message;
               const outgoing = messageItem.role.toLowerCase() === "employee";
+              if (isStructuredDetailsUnavailable(messageItem.content)) return null;
               const deliveryStatus = messageItem.delivery_status?.toLowerCase();
               const deliveryLabel = deliveryStatus === "sending" ? "Sending"
                 : deliveryStatus === "failed" ? "Failed to send"
@@ -4083,15 +4107,12 @@ function Communication({ user, initialConversationId, initialConversationChannel
       <aside className="customer-panel">
         {selected ? <>
           <h4 className="customer-panel-title">Customer details</h4>
-          <div className="customer-profile"><Avatar initials={initials(selected.customer_name)} size="lg"/><h3>{selected.customer_name}</h3><p>{selected.channel === "live_chat" ? "Live chat" : selected.channel === "email" ? "Email conversation" : "Telegram conversation"}</p><Badge tone={statusTone(selected.status)}>{selected.status}</Badge></div>
+          <div className="customer-profile"><Avatar initials={initials(selected.customer_name)} size="lg"/><h3>{selected.customer_name}</h3><Badge tone={statusTone(selected.status)}>{selected.status}</Badge></div>
           <div className="contact-list">
             {selected.email && <span><Icon name="mail"/>{selected.email}</span>}
             {selected.phone && <span><Icon name="phone"/>{selected.phone}</span>}
-            {selected.channel === "telegram" && selected.channel_username && <span><Icon name="chat"/>@{selected.channel_username}</span>}
-            {selected.channel === "telegram" && selected.telegram_chat_id && <span><Icon name="chat"/>Chat ID · {selected.telegram_chat_id}</span>}
           </div>
-          {selected.property_name && <div className="info-block property-info"><span>INTERESTED PROPERTY</span><b>{selected.property_name}</b></div>}
-          {selected.requirements && <div className="info-block"><span>REQUIREMENTS</span><ReadableData value={selected.requirements} compact emptyText="No requirements recorded." className="conversation-requirements" /></div>}
+          {selected.property_name && <div className="info-block property-info"><span>PROPERTY</span><b>{selected.property_name}</b></div>}
           <div className="info-block"><span>ASSIGNED EMPLOYEE</span>
             <label className="assignment-select"><select value={selected.assigned_to ?? ""} onChange={(event) => changeAssignment(event.target.value)} disabled={busy !== "" || user.role !== "admin"} aria-label="Assign conversation to employee">
               <option value="">Unassigned</option>
@@ -4776,14 +4797,6 @@ function NotificationDetailsDialog({
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
-  const channel = item.kind === "site_visit" && item.visit_source === "AI Agent"
-    ? "AI Agent"
-    : item.channel === "telegram"
-    ? "Telegram"
-    : item.channel === "live_chat"
-      ? "Live chat"
-      : item.channel || "Conversation";
-
   const runAction = async (action: () => Promise<void>) => {
     setActionError("");
     try {
@@ -4800,11 +4813,6 @@ function NotificationDetailsDialog({
     await onAcknowledge(item.id);
   };
   const isAssistance = item.kind === "customer_assistance";
-  const recommendedAction = isAssistance
-    ? "Take over the conversation or assign an employee, then reply to the customer."
-    : item.kind === "site_visit"
-      ? "Review the booking details and contact the customer to confirm the visit."
-      : "Open the conversation to review the latest customer message and follow up.";
   const callbackTimeLabel = item.requested_callback_at
     ? `${notificationDateInKolkata(item.requested_callback_at)} · ${notificationVisitTimeInKolkata(item.requested_callback_at)} IST`
     : item.requested_callback_date && item.requested_callback_time
@@ -4827,46 +4835,19 @@ function NotificationDetailsDialog({
       style={{ width: "min(480px, calc(100vw - 32px))", maxWidth: 480, maxHeight: "80vh", overflowY: "auto", overflowX: "hidden", boxSizing: "border-box" }}
     >
       <header>
-        <div><span className="eyebrow">{channel.toUpperCase()} · {item.kind === "callback_request" ? "PHONE CALLBACK" : item.kind === "customer_assistance" ? "CUSTOMER HANDOFF" : item.kind === "site_visit" ? "SITE VISIT BOOKING" : "CUSTOMER MESSAGE"}</span><h2 id="notification-details-title">{item.customer_name || "Customer"}</h2></div>
+        <div><h2 id="notification-details-title">{item.customer_name || "Customer"}</h2></div>
         <button type="button" onClick={onClose} aria-label="Close details"><Icon name="close"/></button>
       </header>
-      {item.property_image && <img
-        src={item.property_image}
-        alt={item.property_name || "Property"}
-        style={{ display: "block", maxWidth: "100%", maxHeight: 200, width: "auto", height: "auto", objectFit: "contain", margin: "0 auto 16px" }}
-      />}
       <div className="booking-detail-grid" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
         <div><span>PROPERTY</span><b>{item.property_name || "No property selected"}</b></div>
-        <div><span>LOCATION</span><b>{(item.kind === "callback_request" ? item.callback_location : null) || [item.property_location, item.property_city].filter(Boolean).join(", ") || "Not provided"}</b></div>
         <div><span>PHONE</span><b>{item.phone || "Not provided"}</b></div>
         <div><span>EMAIL</span><b>{item.email || "Not provided"}</b></div>
         {item.starts_at && <div><span>VISIT</span><b>{notificationDateInKolkata(item.starts_at)} · {notificationVisitTimeInKolkata(item.starts_at)} IST</b></div>}
         <div><span>ASSIGNED EMPLOYEE</span><b>{item.assigned_to_name || "Not assigned"}</b></div>
-        <div><span>NOTIFICATION STATUS</span><b>{item.notification_state}</b></div>
-        {item.kind === "callback_request" && item.customer_identity_conflict && (
-          <div><span>CONTACT REVIEW</span><b>Phone and email match separate CRM customers; no records were merged.</b></div>
-        )}
+        <div><span>STATUS</span><b>{item.notification_state}</b></div>
         {item.kind === "callback_request" && callbackTimeLabel && (
-          <div><span>CALLBACK TIME</span><b>
-            {callbackTimeLabel}
-            {item.callback_confirmed_at ? " · Confirmed" : " · Requested, not confirmed"}
-          </b></div>
+          <div><span>CALLBACK TIME</span><b>{callbackTimeLabel}</b></div>
         )}
-        {item.kind === "callback_request" && item.callback_confirmed_at && (
-          <div><span>CONFIRMATION EMAIL</span><b>{item.customer_confirmation_email_status || "Not queued"}</b></div>
-        )}
-        {item.kind === "callback_request" && !item.callback_confirmed_at && (
-          <div><span>CONFIRMATION EMAIL</span><b>Not sent — callback time is not confirmed</b></div>
-        )}
-        {item.kind === "callback_request" && item.assigned_to && (
-          <div><span>EMPLOYEE EMAIL</span><b>{item.employee_email_status || "Not queued"}</b></div>
-        )}
-        {item.kind === "callback_request" && item.customer_email_status === "failed" && (
-          <div><span>ASSIGNMENT EMAIL</span><b>Customer email failed; retry available</b></div>
-        )}
-        {item.response_deadline_at && <div><span>WAITING TIME</span><b><NotificationCountdown notification={item}/></b></div>}
-        <div className="booking-detail-notes"><span>LAST MESSAGE</span><p style={{ overflowWrap: "anywhere" }}>{item.additional_question || item.body}</p></div>
-        <div className="booking-detail-notes"><span>RECOMMENDED NEXT ACTION</span><p>{recommendedAction}</p></div>
       </div>
       {(error || actionError) && <p className="notification-action-error" role="alert">{error || actionError}</p>}
       <footer>
@@ -6180,7 +6161,7 @@ function App() {
   };
   return <div className={`app-shell ${dark?"dark":""} ${collapsed?"is-collapsed":""}`}>
     <aside className={`sidebar ${mobileOpen?"mobile-open":""}`}><div className="sidebar-brand"><Brand compact={collapsed}/><button onClick={()=>setCollapsed(!collapsed)}><Icon name="menu"/></button></div><div className="role-pill"><span>{user.role.toUpperCase()} WORKSPACE</span></div><nav>{nav.filter(x=>!employee||!["Employees","Settings"].includes(x.page)).map(item=><button key={item.page} className={page===item.page?"active":""} onClick={()=>{setPage(item.page);setMobileOpen(false)}} title={item.page}><Icon name={item.icon}/>{!collapsed&&<span>{item.page}</span>}</button>)}</nav><div className="sidebar-bottom"><div className="user-mini"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)}/>{!collapsed&&<div><b>{user.display_name}</b><span>{user.role}</span></div>}{!collapsed&&<button onClick={logout} title="Sign out"><Icon name="logout" size={16}/></button>}</div></div></aside>
-    <main className="workspace"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Icon name="menu"/></button><div className="breadcrumbs"><CompanyLogo variant={dark ? "dark" : "light"} className="header-company-logo"/><Icon name="arrow" size={12}/><b>{title}</b></div><div className="top-actions"><div className="global-search"><Icon name="search"/><input placeholder="Search anything..." disabled/><kbd>⌘ K</kbd></div><button onClick={()=>setDark(!dark)} aria-label="Toggle theme"><Icon name={dark?"sun":"moon"}/></button><button className="bell-button" onClick={()=>setPage("Notifications")} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Icon name="bell"/>{unreadNotifications > 0 && <i/>}</button><div className="top-profile"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{user.display_name}</b><span>{user.role}</span></div></div></div></header><div className="workspace-scroll">{content[page]}</div></main>
+    <main className="workspace"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Icon name="menu"/></button><div className="breadcrumbs"><CompanyLogo variant={dark ? "dark" : "light"} className="header-company-logo"/><Icon name="arrow" size={12}/><b>{title}</b></div><div className="top-actions"><button onClick={()=>setDark(!dark)} aria-label="Toggle theme"><Icon name={dark?"sun":"moon"}/></button><button className="bell-button" onClick={()=>setPage("Notifications")} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Icon name="bell"/>{unreadNotifications > 0 && <i/>}</button><div className="top-profile"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{user.display_name}</b><span>{user.role}</span></div></div></div></header><div className="workspace-scroll">{content[page]}</div></main>
     {mobileOpen&&<button className="mobile-scrim" onClick={()=>setMobileOpen(false)}/>}
     {modal&&<Modal type={modal} close={closeModal} onCreated={onCreated} properties={propertyOptions} property={editingProperty ?? undefined}/>}
     {telegramEmployeeLinkOpen&&<TelegramEmployeeLinkDialog close={()=>setTelegramEmployeeLinkOpen(false)}/>}

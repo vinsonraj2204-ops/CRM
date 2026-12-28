@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatFieldLabel, formatJsonForDisplay, parseJsonSafely } from "./readable-data.ts";
+import { formatFieldLabel, formatJsonForDisplay, isStructuredDetailsUnavailable, parseJsonSafely } from "./readable-data.ts";
 
 test("formats JSON strings into mapped labels and Indian currency", () => {
   const result = formatJsonForDisplay('{"budget":"50 Lakhs","location":"Porur","bedrooms":"3 BHK","propertyType":"Apartment"}');
@@ -55,6 +55,12 @@ test("handles empty and malformed inputs without exposing raw structured text", 
   assert.equal(parseJsonSafely("[not json]").malformed, true);
   assert.equal(formatJsonForDisplay("Customer requested a call back").text, "Customer requested a call back");
   assert.deepEqual(formatJsonForDisplay({ missing: null, blank: "", available: "Porur" }).fields.map(({ label }) => label), ["Available"]);
+});
+
+test("identifies standalone structured-data warnings without hiding ordinary content", () => {
+  assert.equal(isStructuredDetailsUnavailable('{"budget":'), true);
+  assert.equal(isStructuredDetailsUnavailable("Structured details are unavailable."), true);
+  assert.equal(isStructuredDetailsUnavailable("Customer requested a call back"), false);
 });
 
 test("formats technical labels and numeric currency values", () => {

@@ -181,3 +181,8 @@ export function formatJsonForDisplay(value: unknown, field = "", emptyText = "No
 
   return { type: "text", text: String(current) };
 }
+
+export function isStructuredDetailsUnavailable(value: unknown): boolean {
+  const formatted = formatJsonForDisplay(value);
+  return formatted.type === "text" && formatted.text === "Structured details are unavailable.";
+}
