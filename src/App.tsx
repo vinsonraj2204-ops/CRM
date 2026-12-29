@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { io } from "socket.io-client";
 import "./auth.css";
 import { CompanyLogo } from "./CompanyLogo";
@@ -64,7 +64,9 @@ type IconName =
   | "download"
   | "eye"
   | "close"
-  | "logout";
+  | "logout"
+  | "telegram"
+  | "globe";
 
 type DesktopNotificationStatus = "unsupported" | "default" | "denied" | "setup" | "enabled";
 
@@ -123,6 +125,8 @@ const icons: Record<IconName, ReactNode> = {
   eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
   close: <><path d="m6 6 12 12M18 6 6 18"/></>,
   logout: <><path d="M10 17l5-5-5-5M15 12H3"/><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></>,
+  telegram: <><path d="m21 3-7.5 18-3.8-7.1L3 10.1 21 3Z"/><path d="m9.7 13.9 5.2-5"/></>,
+  globe: <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></>,
 };
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
@@ -175,11 +179,267 @@ function ConfirmDialog({ title, message, confirmLabel, onCancel, onConfirm }: {
 }
 
 function Badge({ children, tone = "blue" }: { children: ReactNode; tone?: string }) {
-  return <span className={`badge ${tone}`}><i />{children}</span>;
+  const statusTone = typeof children === "string" ? badgeToneForStatus(children) : null;
+  return <span className={`badge ${statusTone || tone}`}><i />{children}</span>;
 }
 
 function Avatar({ initials, size = "md", imageUrl }: { initials: string; size?: "sm" | "md" | "lg"; imageUrl?: string | null }) {
-  return <span className={`avatar ${size}`}>{imageUrl ? <img src={imageUrl} alt="" /> : initials}</span>;
+  return <span className={`avatar ${size}`}>{imageUrl ? <img src={imageUrl} alt="" /> : <span>{initials}</span>}</span>;
+}
+
+function badgeToneForStatus(status: string) {
+  const tones: Record<string, string> = {
+    available: "green",
+    assigned: "blue",
+    booked: "violet",
+    cancelled: "rose",
+    canceled: "rose",
+    closed: "rose",
+    "closed won": "green",
+    completed: "green",
+    confirmed: "green",
+    contacted: "blue",
+    converted: "green",
+    expired: "rose",
+    failed: "rose",
+    handled: "green",
+    in_progress: "blue",
+    lost: "rose",
+    new: "blue",
+    overdue: "rose",
+    paid: "green",
+    "partially paid": "amber",
+    pending: "amber",
+    "pending assignment": "amber",
+    "pending confirmation": "amber",
+    "payment pending": "amber",
+    "property booked": "violet",
+    qualified: "violet",
+    read: "blue",
+    refunded: "violet",
+    reserved: "violet",
+    rescheduled: "violet",
+    responded: "green",
+    resolved: "green",
+    sold: "rose",
+    "site visit": "violet",
+    "site visit completed": "green",
+    "site visit scheduled": "violet",
+    "to do": "blue",
+    unassigned: "amber",
+    "in progress": "blue",
+  };
+  return tones[status.trim().toLowerCase()] || null;
+}
+
+function isMissingCustomerName(name: string | null | undefined) {
+  const normalized = name?.trim().toLowerCase();
+  return !normalized || ["name not provided", "new customer", "customer", "unnamed customer enquiry"].includes(normalized);
+}
+
+function customerNameForDisplay(name: string | null | undefined, channel?: string | null) {
+  if (!isMissingCustomerName(name)) return name!.trim();
+  const normalizedChannel = channel?.trim().toLowerCase() || "";
+  if (normalizedChannel.includes("telegram")) return "Telegram user";
+  if (normalizedChannel.includes("website") || normalizedChannel.includes("web") || /live[-_ ]?chat/.test(normalizedChannel)) {
+    return "Website visitor";
+  }
+  return "Unknown contact";
+}
+
+function customerInitials(name: string | null | undefined, channel?: string | null) {
+  return customerNameForDisplay(name, channel)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+}
+
+function CustomerName({ name, channel }: { name: string | null | undefined; channel?: string | null }) {
+  const fallback = isMissingCustomerName(name);
+  const normalizedChannel = channel?.trim().toLowerCase() || "";
+  const icon: IconName = normalizedChannel.includes("telegram")
+    ? "telegram"
+    : normalizedChannel.includes("website") || normalizedChannel.includes("web") || /live[-_ ]?chat/.test(normalizedChannel)
+      ? "globe"
+      : "users";
+  const label = customerNameForDisplay(name, channel);
+  return fallback ? <span className="customer-display"><Icon name={icon} size={13} />{label}</span> : <>{label}</>;
+}
+
+function LoadingSkeleton({ rows = 4 }: { rows?: number }) {
+  return <div className="loading-skeleton" role="status" aria-label="Loading">
+    {Array.from({ length: rows }, (_, index) => <div className="loading-skeleton-row" key={index}><i /><span /><b /></div>)}
+  </div>;
+}
+
+function EmptyState({ icon, title, description, actionLabel, onAction }: {
+  icon: IconName;
+  title: string;
+  description: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return <div className="empty-state">
+    <span className="empty-state-icon"><Icon name={icon} size={20} /></span>
+    <div><b>{title}</b><p>{description}</p></div>
+    {actionLabel && onAction && <Button secondary onClick={onAction}>{actionLabel}</Button>}
+  </div>;
+}
+
+type GlobalSearchResult =
+  | { kind: "lead"; record: CrmLead }
+  | { kind: "property"; record: CrmProperty }
+  | { kind: "booking"; record: CrmSiteVisit };
+
+function GlobalSearch({ onOpen }: { onOpen: (result: GlobalSearchResult) => void }) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<GlobalSearchResult[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setOpen(true);
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
+
+  useEffect(() => {
+    const term = query.trim();
+    if (!term) {
+      setResults([]);
+      setError("");
+      setLoading(false);
+      setActiveIndex(0);
+      return undefined;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      setError("");
+      Promise.all([
+        listLeads({ q: term, page: 1, limit: 100 }),
+        listProperties(term),
+        listSiteVisits({ q: term, page: 1, limit: 100 }),
+      ]).then(([leadResult, propertyResult, bookingResult]) => {
+        if (!active) return;
+        const nextResults: GlobalSearchResult[] = [
+          ...leadResult.leads.slice(0, 6).map((record) => ({ kind: "lead" as const, record })),
+          ...propertyResult.properties.slice(0, 6).map((record) => ({ kind: "property" as const, record })),
+          ...bookingResult.site_visits.slice(0, 6).map((record) => ({ kind: "booking" as const, record })),
+        ];
+        setResults(nextResults);
+        setActiveIndex(0);
+      }).catch((searchError: unknown) => {
+        if (!active) return;
+        setResults([]);
+        setError(searchError instanceof Error ? searchError.message : "Search is unavailable right now.");
+      }).finally(() => {
+        if (active) setLoading(false);
+      });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, retry]);
+
+  const openResult = (result: GlobalSearchResult) => {
+    setOpen(false);
+    setQuery("");
+    onOpen(result);
+  };
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+      setQuery("");
+      inputRef.current?.blur();
+    } else if (event.key === "ArrowDown" && results.length) {
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex((index) => (index + 1) % results.length);
+    } else if (event.key === "ArrowUp" && results.length) {
+      event.preventDefault();
+      setActiveIndex((index) => (index - 1 + results.length) % results.length);
+    } else if (event.key === "Enter" && results[activeIndex]) {
+      event.preventDefault();
+      openResult(results[activeIndex]);
+    }
+  };
+  const resultTitle = (result: GlobalSearchResult): ReactNode => result.kind === "lead"
+    ? <CustomerName name={result.record.customer_name} channel={result.record.source}/>
+    : result.kind === "property"
+      ? result.record.name
+      : <CustomerName name={result.record.customer_name} channel={result.record.source}/>;
+  const resultDetail = (result: GlobalSearchResult) => result.kind === "lead"
+    ? [result.record.property_name, result.record.phone || result.record.email].filter(Boolean).join(" · ") || "Lead"
+    : result.kind === "property"
+      ? [result.record.property_type, result.record.location, result.record.city].filter(Boolean).join(" · ")
+      : [result.record.reference, result.record.property_name, result.record.status].filter(Boolean).join(" · ");
+  const kindLabel = (kind: GlobalSearchResult["kind"]) => kind === "lead" ? "Leads" : kind === "property" ? "Properties" : "Bookings";
+  const groups = (["lead", "property", "booking"] as const).map((kind) => ({
+    kind,
+    results: results.filter((result) => result.kind === kind),
+  })).filter((group) => group.results.length > 0);
+
+  return <div className="global-search-wrap">
+    <div className="global-search">
+      <Icon name="search" size={16} />
+      <input
+        ref={inputRef}
+        aria-label="Search leads, properties and bookings"
+        aria-expanded={open && Boolean(query.trim())}
+        aria-controls="global-search-results"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-activedescendant={open && results[activeIndex] ? `global-search-result-${activeIndex}` : undefined}
+        placeholder="Search CRM"
+        value={query}
+        onFocus={() => setOpen(true)}
+        onChange={(event) => { setQuery(event.target.value); setOpen(true); }}
+        onKeyDown={handleKeyDown}
+      />
+      {!query && <kbd>Ctrl K</kbd>}
+      {open && query.trim() && <div className="global-search-results" id="global-search-results" role="listbox">
+        {loading && <div className="global-search-message">Searching CRM…</div>}
+        {!loading && error && <div className="global-search-message global-search-error" role="alert">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div>}
+        {!loading && !error && groups.map((group) => <section className="global-search-group" key={group.kind} aria-label={kindLabel(group.kind)}>
+          <h3>{kindLabel(group.kind)}</h3>
+          {group.results.map((result) => {
+            const index = results.indexOf(result);
+            return <button
+              type="button"
+              id={`global-search-result-${index}`}
+              role="option"
+              aria-selected={index === activeIndex}
+              className={index === activeIndex ? "active" : ""}
+              key={`${result.kind}:${result.record.id}`}
+              onMouseEnter={() => setActiveIndex(index)}
+              onClick={() => openResult(result)}
+            >
+              <span className="global-search-result-icon"><Icon name={result.kind === "lead" ? "users" : result.kind === "property" ? "building" : "calendar"} size={15} /></span>
+              <span><b>{resultTitle(result)}</b><small>{resultDetail(result)}</small></span>
+              <kbd>↵</kbd>
+            </button>;
+          })}
+        </section>)}
+        {!loading && !error && !results.length && <div className="global-search-empty"><Icon name="search" size={18}/><span>No matching leads, properties or bookings.</span><button type="button" onClick={() => setQuery("")}>Clear search</button></div>}
+      </div>}
+    </div>
+  </div>;
 }
 
 type AuthScreen = "login" | "signup" | "verify-signup" | "forgot" | "reset";
@@ -611,23 +871,24 @@ function RevenueChart({
   const line = points.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" ");
   const area = points.length ? `${line} L680 215 L20 215Z` : "";
   const total = values.reduce((sum, value) => sum + value, 0);
+  const hasData = values.some((value) => value > 0);
   return <div className="chart-box">
     <div className="chart-head"><div><span className="section-kicker">WON DEAL VALUE BY UPDATE DATE</span><h3>{formatINR(total)} <small>CRM data</small></h3></div><span className="calendar-timezone">INR</span></div>
-    <svg className="line-chart" viewBox="0 0 700 230" preserveAspectRatio="none" aria-label="Won deal value line chart">
+    {hasData ? <svg className="line-chart" viewBox="0 0 700 230" preserveAspectRatio="none" aria-label="Won deal value line chart">
       <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1475e5" stopOpacity=".24"/><stop offset="1" stopColor="#1475e5" stopOpacity="0"/></linearGradient></defs>
       {[30,80,130,180].map(y => <line key={y} x1="20" y1={y} x2="680" y2={y} className="gridline"/>)}
       <path className={shouldAnimate ? "chart-area chart-area-animated" : "chart-area"} d={area} fill="url(#fill)"/>
       <path className={shouldAnimate ? "chart-line chart-line-animated" : "chart-line"} d={line} pathLength={1} fill="none" stroke="#1475e5" strokeWidth="4" strokeLinecap="round"/>
-      {points.length === 0 && <text x="350" y="118" textAnchor="middle" fill="#75839a" fontSize="12">No won deal data for this period</text>}
       {points.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="4" fill="#fff" stroke="#1475e5" strokeWidth="3"/>)}
-    </svg>
-    <div className="chart-labels">{labels.map((label) => <span key={label}>{label}</span>)}</div>
+    </svg> : <div className="chart-no-data"><Icon name="chart" size={20}/><span>No data yet</span></div>}
+    {hasData && <div className="chart-labels">{labels.map((label) => <span key={label}>{label}</span>)}</div>}
   </div>;
 }
 
 function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundReady, soundError, onEnableSound, desktopNotificationStatus, desktopNotificationError, onEnableDesktopNotifications }: { setPage: (p: Page) => void; employee: boolean; employeeName: string; reloadKey: number; onLinkTelegram: () => void; soundReady: boolean; soundError: string; onEnableSound: () => void; desktopNotificationStatus: DesktopNotificationStatus; desktopNotificationError: string; onEnableDesktopNotifications: () => void }) {
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
   const [error, setError] = useState("");
+  const [localReload, setLocalReload] = useState(0);
   useEffect(() => {
     let active = true;
     let loading = false;
@@ -651,7 +912,7 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundRead
       active = false;
       window.clearInterval(timer);
     };
-  }, [reloadKey]);
+  }, [reloadKey, localReload]);
   const now = new Date();
   const metrics = overview?.metrics;
   const recentLeads = (overview?.recent_leads || []).filter((lead) => {
@@ -682,6 +943,12 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundRead
       .toLocaleDateString("en-IN", { month: "short", timeZone: "UTC" })
       .toUpperCase();
   });
+  if (!overview) {
+    return <div className="page reference-dashboard">
+      <PageHead eyebrow="WORKSPACE OVERVIEW" title="Dashboard" text="Your CRM workspace at a glance." />
+      {error ? <EmptyState icon="chart" title="Dashboard unavailable" description={error} actionLabel="Try again" onAction={() => setLocalReload((value) => value + 1)} /> : <LoadingSkeleton rows={5} />}
+    </div>;
+  }
   return <div className="page reference-dashboard">
     <div className="reference-page-head">
       <div><span className="eyebrow">WORKSPACE OVERVIEW</span><h1>Dashboard</h1><p>{now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" })}</p></div>
@@ -704,12 +971,12 @@ function Dashboard({ setPage, employeeName, reloadKey, onLinkTelegram, soundRead
       <RevenueChart values={revenueValues.map((item) => item.revenue)} labels={revenueLabels}/>
       <section className="reference-pipeline card">
         <div className="section-title"><div><span className="section-kicker">SALES PIPELINE</span><h3>Pipeline by stage</h3></div><button onClick={() => setPage("Deals")}><Icon name="arrow" size={14}/></button></div>
-        <div className="reference-pipeline-bars">{pipelineStages.map(({ stage, count }) => <div key={stage}><span>{stage}</span><b>{count}</b><i><em style={{width: `${(count / maxPipelineCount) * 100}%`, background: pipelineColors[stage] || "#1475e5"}}/></i></div>)}</div>
+        <div className="reference-pipeline-bars">{pipelineStages.length && pipelineStages.some((stage) => stage.count > 0) ? pipelineStages.map(({ stage, count }) => <div key={stage}><span>{stage}</span><b>{count}</b><i><em style={{width: `${(count / maxPipelineCount) * 100}%`, background: pipelineColors[stage] || "#1475e5"}}/></i></div>) : <div className="chart-no-data"><Icon name="chart" size={18}/><span>No data yet</span></div>}</div>
       </section>
     </div>
     <div className="reference-dashboard-bottom">
-      <section className="card reference-recent"><div className="section-title"><div><span className="section-kicker">RECENT LEADS</span><h3>Recent leads</h3></div><button onClick={() => setPage("Leads")}>View all</button></div>{recentLeads.map((lead) => <button className="reference-lead-row" key={lead.id} onClick={() => setPage("Leads")}><Avatar initials={leadDisplayName(lead).split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{leadDisplayName(lead)}</b><span>{lead.property_name || "No property linked"}{lead.property_location ? ` · ${lead.property_location}` : ""}{lead.assigned_to_name ? ` · ${lead.assigned_to_name}` : ""}</span></div><Badge tone={lead.status === "Converted" || lead.status === "Closed Won" ? "green" : "blue"}>{lead.status}</Badge></button>)}{recentLeads.length === 0 && <p>No leads recorded yet.</p>}</section>
-      <section className="card reference-agenda"><div className="section-title"><div><span className="section-kicker">UPCOMING SITE VISITS</span><h3>{upcoming.length} next</h3></div><button onClick={() => setPage("Calendar")}><Icon name="calendar" size={16}/></button></div>{upcoming.map((visit)=><button className="reference-agenda-row" key={visit.id} onClick={()=>setPage("Bookings")}><time>{new Date(visit.starts_at).toLocaleDateString("en-IN",{day:"2-digit",month:"short",timeZone:"Asia/Kolkata"})}</time><i/><div><b>{visit.customer_name}</b><span>{visit.property_name}{visit.location ? ` · ${visit.location}` : ""} · {new Date(visit.starts_at).toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Kolkata"})}{visit.assigned_to_name ? ` · ${visit.assigned_to_name}` : ""}</span></div></button>)}{upcoming.length===0&&<p>No upcoming site visits.</p>}</section>
+      <section className="card reference-recent"><div className="section-title"><div><span className="section-kicker">RECENT LEADS</span><h3>Recent leads</h3></div><button onClick={() => setPage("Leads")}>View all</button></div>{recentLeads.map((lead) => <button className="reference-lead-row" key={lead.id} onClick={() => setPage("Leads")}><Avatar initials={customerInitials(lead.customer_name, lead.source)} size="sm"/><div><b><CustomerName name={lead.customer_name} channel={lead.source}/></b><span>{lead.property_name || "No property linked"}{lead.property_location ? ` · ${lead.property_location}` : ""}{lead.assigned_to_name ? ` · ${lead.assigned_to_name}` : ""}</span></div><Badge tone={lead.status === "Converted" || lead.status === "Closed Won" ? "green" : "blue"}>{lead.status}</Badge></button>)}{recentLeads.length === 0 && <EmptyState icon="users" title="No leads yet" description="New enquiries will appear here as your team adds them." actionLabel="View leads" onAction={() => setPage("Leads")} />}</section>
+      <section className="card reference-agenda"><div className="section-title"><div><span className="section-kicker">UPCOMING SITE VISITS</span><h3>{upcoming.length} next</h3></div><button onClick={() => setPage("Calendar")}><Icon name="calendar" size={16}/></button></div>{upcoming.map((visit)=><button className="reference-agenda-row" key={visit.id} onClick={()=>setPage("Bookings")}><time>{new Date(visit.starts_at).toLocaleDateString("en-IN",{day:"2-digit",month:"short",timeZone:"Asia/Kolkata"})}</time><i/><div><b><CustomerName name={visit.customer_name}/></b><span>{visit.property_name}{visit.location ? ` · ${visit.location}` : ""} · {new Date(visit.starts_at).toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Kolkata"})}{visit.assigned_to_name ? ` · ${visit.assigned_to_name}` : ""}</span></div></button>)}{upcoming.length===0&&<EmptyState icon="calendar" title="No upcoming visits" description="Scheduled customer tours will appear here." actionLabel="View bookings" onAction={() => setPage("Bookings")} />}</section>
     </div>
   </div>;
 }
@@ -765,6 +1032,7 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
     const [properties, setProperties] = useState<CrmProperty[]>([]);
     const [employees, setEmployees] = useState<CrmEmployee[]>([]);
     const [loading, setLoading] = useState(true);
+    const [hasLoaded, setHasLoaded] = useState(false);
     const [loadError, setLoadError] = useState("");
     const [query, setQuery] = useState("");
     const [serverQuery, setServerQuery] = useState("");
@@ -882,6 +1150,7 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
         return false;
       } finally {
         if (showLoading) setLoading(false);
+        setHasLoaded(true);
       }
     };
     useEffect(() => {
@@ -1110,12 +1379,11 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
             <div className="view-toggle"><button className={!calendarView ? "active" : ""} onClick={() => setCalendarView(false)} aria-label="Table view"><Icon name="menu" /></button><button className={calendarView ? "active" : ""} onClick={() => setCalendarView(true)} aria-label="Calendar view"><Icon name="calendar" /></button></div>
           </div>
         </div>
-        {calendarView ? <div className="booking-month"><div className="booking-month-title"><button onClick={() => moveBookingMonth(-1)} aria-label="Previous month">Prev</button><h3>{bookingMonthTitle}</h3><button onClick={() => moveBookingMonth(1)} aria-label="Next month">Next</button><span>{visible.length} matching visits</span></div><div className="booking-weekdays">{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => <span key={day}>{day}</span>)}</div><div className="booking-month-grid">{calendarDays.map((date) => { const key = date.toISOString().slice(0, 10); const inMonth = date.getUTCMonth() === calendarMonthIndex; const dayBookings = visible.filter((booking) => booking.date === key); return <div className={`booking-day ${inMonth ? "" : "outside"}`} key={key}>{inMonth && <><b>{date.getUTCDate()}</b>{dayBookings.map((booking) => <button className={`booking-event ${statusTone(booking.status)}`} key={booking.id} title={`${booking.customer} · ${booking.time}`} onClick={() => { setEditing(booking); setShowForm(true); }}><span>{booking.time}</span> {booking.customer.split(" ")[0]}</button>)}</>}</div>; })}</div></div> :
-        <div className="table-wrap"><table><thead><tr><th>Booking ID</th><th>Customer</th><th>Property & location</th><th>Booking date</th><th>Visit date</th><th>Assigned employee</th><th>Source</th><th>Status</th><th>Actions</th></tr></thead><tbody>{visible.map((booking) => <tr key={booking.id} className="clickable-row" tabIndex={0} onClick={() => setViewing(booking)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setViewing(booking); } }}><td><button className="booking-id" onClick={(event) => { event.stopPropagation(); setViewing(booking); }}>{booking.reference}</button></td><td><div className="person"><Avatar initials={booking.customer.split(" ").map((part) => part[0]).join("")} /><div><b>{booking.customer}</b><span>{booking.contact}</span></div></div></td><td><b className="regular">{booking.property}</b><span className="booking-location">{booking.propertyType || "Property"}{booking.propertyPrice === null ? "" : ` · ${formatINR(booking.propertyPrice)}`}</span><span className="booking-location">{booking.location}</span></td><td>{new Date(booking.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", day: "numeric", year: "numeric" })}</td><td><b>{new Date(`${booking.date}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", day: "numeric", year: "numeric" })}</b><span className="booking-location">{booking.time} IST</span></td><td>{booking.employee}</td><td><Badge tone={booking.source === "Telegram" ? "blue" : booking.source === "AI Agent" ? "violet" : "blue"}>{bookingSourceLabel(booking.source)}</Badge></td><td><Badge tone={statusTone(booking.status)}>{booking.status}</Badge></td><td onClick={(event) => event.stopPropagation()}><div className="booking-actions"><button title="Edit booking" onClick={() => { setEditing(booking); setShowForm(true); }}>Edit / assign</button>{(booking.status === "Pending Confirmation" || booking.status === "Assigned" || booking.status === "Rescheduled") && <button onClick={() => updateStatus(booking.id, "Confirmed")}>Confirm</button>}{booking.status === "Confirmed" && <button onClick={() => updateStatus(booking.id, "Completed")}>Complete visit</button>}        {booking.status === "Completed" && booking.propertySource === "CRM" && <button onClick={() => onStartReservation(booking)}>Create reservation</button>}{booking.status !== "Cancelled" && booking.status !== "Completed" && <button onClick={() => { setEditing(booking); setRescheduling(true); setShowForm(true); }}>Reschedule</button>}{booking.status !== "Cancelled" && booking.status !== "Completed" && <button className="cancel-booking" onClick={() => setCancelTarget(booking)}>Cancel</button>}</div></td></tr>)}</tbody></table>{!visible.length && <div className="booking-empty">No site visits match your search or filters.</div>}</div>}
+        {loading && !hasLoaded ? <LoadingSkeleton rows={5} /> : calendarView ? <div className="booking-month"><div className="booking-month-title"><button onClick={() => moveBookingMonth(-1)} aria-label="Previous month">Prev</button><h3>{bookingMonthTitle}</h3><button onClick={() => moveBookingMonth(1)} aria-label="Next month">Next</button><span>{visible.length} matching visits</span></div><div className="booking-weekdays">{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => <span key={day}>{day}</span>)}</div><div className="booking-month-grid">{calendarDays.map((date) => { const key = date.toISOString().slice(0, 10); const inMonth = date.getUTCMonth() === calendarMonthIndex; const dayBookings = visible.filter((booking) => booking.date === key); return <div className={`booking-day ${inMonth ? "" : "outside"}`} key={key}>{inMonth && <><b>{date.getUTCDate()}</b>{dayBookings.map((booking) => <button className={`booking-event ${statusTone(booking.status)}`} key={booking.id} title={`${booking.customer} · ${booking.time}`} onClick={() => { setEditing(booking); setShowForm(true); }}><span>{booking.time}</span> {booking.customer.split(" ")[0]}</button>)}</>}</div>; })}</div></div> :
+        <div className="table-wrap"><table><thead><tr><th>Booking ID</th><th>Customer</th><th>Property & location</th><th>Booking date</th><th>Visit date</th><th>Assigned employee</th><th>Source</th><th>Status</th><th>Actions</th></tr></thead><tbody>{visible.map((booking) => <tr key={booking.id} className="clickable-row" tabIndex={0} onClick={() => setViewing(booking)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setViewing(booking); } }}><td><button className="booking-id" onClick={(event) => { event.stopPropagation(); setViewing(booking); }}>{booking.reference}</button></td><td><div className="person"><Avatar initials={customerInitials(booking.customer, booking.source)} /><div><b><CustomerName name={booking.customer} channel={booking.source}/></b>{booking.contact && <span>{booking.contact}</span>}</div></div></td><td><b className="regular">{booking.property}</b><span className="booking-location">{booking.propertyType || "Property"}{booking.propertyPrice === null ? "" : ` · ${formatINR(booking.propertyPrice)}`}</span><span className="booking-location">{booking.location}</span></td><td>{new Date(booking.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", day: "numeric", year: "numeric" })}</td><td><b>{new Date(`${booking.date}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", day: "numeric", year: "numeric" })}</b><span className="booking-location">{booking.time} IST</span></td><td>{booking.employee}</td><td><Badge tone={booking.source === "Telegram" ? "blue" : booking.source === "AI Agent" ? "violet" : "blue"}>{bookingSourceLabel(booking.source)}</Badge></td><td><Badge tone={statusTone(booking.status)}>{booking.status}</Badge></td><td onClick={(event) => event.stopPropagation()}><div className="booking-actions"><button title="Edit booking" onClick={() => { setEditing(booking); setShowForm(true); }}>Edit / assign</button>{(booking.status === "Pending Confirmation" || booking.status === "Assigned" || booking.status === "Rescheduled") && <button onClick={() => updateStatus(booking.id, "Confirmed")}>Confirm</button>}{booking.status === "Confirmed" && <button onClick={() => updateStatus(booking.id, "Completed")}>Complete visit</button>}        {booking.status === "Completed" && booking.propertySource === "CRM" && <button onClick={() => onStartReservation(booking)}>Create reservation</button>}{booking.status !== "Cancelled" && booking.status !== "Completed" && <button onClick={() => { setEditing(booking); setRescheduling(true); setShowForm(true); }}>Reschedule</button>}{booking.status !== "Cancelled" && booking.status !== "Completed" && <button className="cancel-booking" onClick={() => setCancelTarget(booking)}>Cancel</button>}</div></td></tr>)}</tbody></table>{!loading && !visible.length && <EmptyState icon="calendar" title="No matching site visits" description="Create a booking or adjust your search and filters." actionLabel={query || statusFilter !== "All bookings" ? "Clear filters" : "Create booking"} onAction={() => { if (query || statusFilter !== "All bookings") { setQuery(""); setStatusFilter("All bookings"); setAssignedFilter(""); setDateFrom(""); setDateTo(""); } else openNewBooking(); }} />}</div>}
         <div className="booking-pagination"><span>{totalBookings} matching site visits · Page {page} of {Math.max(1, Math.ceil(totalBookings / 100))}</span><div><Button secondary disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button><Button secondary disabled={page >= Math.ceil(totalBookings / 100)} onClick={() => setPage((current) => Math.min(Math.ceil(totalBookings / 100), current + 1))}>Next</Button></div></div>
       </div>
       {loadError && <p className="auth-error" role="alert">{loadError}</p>}
-      {loading && <div className="booking-empty">Loading site visits...</div>}
       {!loading && loadError && <div className="booking-empty">Site visits could not be loaded.</div>}
       {notice && <div className="booking-toast" role="status">{notice}</div>}
       {showForm && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !bookingSaving) { setShowForm(false); setEditing(null); setRescheduling(false); } }}><div className="modal booking-modal"><header><div><span className="eyebrow">{rescheduling ? "CHANGE VISIT TIME" : editing ? "UPDATE APPOINTMENT" : "SITE VISIT"}</span><h2>{rescheduling ? `Reschedule ${editing?.reference}` : editing ? `Edit ${editing.reference}` : "Create booking"}</h2></div><button onClick={() => { setShowForm(false); setEditing(null); setRescheduling(false); }} disabled={bookingSaving} aria-label="Close"><Icon name="close" /></button></header><form onSubmit={saveBooking}><div className="form-grid"><label>Customer name<input name="customer" required defaultValue={editing?.customer} placeholder="Customer name" /></label><label>Contact number<input name="contact" required defaultValue={editing?.contact} placeholder="+91 00000 00000" /></label><label>Email address<input name="email" type="email" defaultValue={editing?.email} placeholder="name@email.com" /></label><label>Property<select name="property_id" required defaultValue={editing?.propertyId ?? ""} disabled={Boolean(editing)}><option value="" disabled>Select property</option>{properties.map((property) => <option value={property.id} key={property.id}>{property.name} · {property.city}</option>)}</select></label><label>Visit date<input name="date" type="date" required defaultValue={editing?.date ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() + 86400000))} /></label><label>Visit time<input name="time" type="time" required defaultValue={editing?.time ?? "14:00"} /></label><label>Assigned employee<select name="assigned_to" defaultValue={editing?.assignedTo ?? ""}><option value="">Unassigned</option>{editing?.assignedTo && !employees.some((candidate) => candidate.id === editing.assignedTo) && <option value={editing.assignedTo}>{editing.employee} (inactive)</option>}{employees.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.display_name}</option>)}</select></label></div><p>{editing?.location || "Property location is shown after selection."} · Times are in Asia/Kolkata.</p><label>Additional notes<textarea name="notes" defaultValue={editing?.notes} placeholder="Visit preferences, accessibility needs or follow-up notes..." /></label>{bookingFormError && <p className="modal-error" role="alert">{bookingFormError}</p>}<footer><Button secondary onClick={() => { setShowForm(false); setEditing(null); setRescheduling(false); }} disabled={bookingSaving}>Cancel</Button><Button type="submit" disabled={bookingSaving}>{bookingSaving ? "Saving..." : rescheduling ? "Save new visit time" : editing ? "Save changes" : "Create site visit"}</Button></footer></form></div></div>}
@@ -1186,6 +1454,7 @@ function Reservations({
   const [page, setPage] = useState(1);
   const pageSize = 50;
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -1222,6 +1491,7 @@ function Reservations({
       return false;
     } finally {
       setLoading(false);
+      setHasLoaded(true);
     }
   };
   useEffect(() => { void refresh(); }, [reloadKey, query, statusFilter, page]);
@@ -1338,18 +1608,18 @@ function Reservations({
           <option value="All">All reservations</option>{(["Pending", "Reserved", "Payment Pending", "Confirmed", "Expired", "Cancelled"] as ReservationStatus[]).map((status) => <option key={status}>{status}</option>)}
         </select>
       </div>
-      {loading ? <div className="booking-empty">Loading reservations...</div> : error && !reservations.length ? <div className="booking-empty">{error}</div> :
+      {loading && !hasLoaded ? <LoadingSkeleton rows={5} /> : error && !reservations.length ? <div className="booking-empty">{error}</div> :
         <div className="table-wrap"><table><thead><tr><th>Reservation ID</th><th>Property</th><th>Customer</th><th>Reservation date</th><th>Amount</th><th>Assigned employee</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-          {reservations.map((reservation) => <tr key={reservation.id}>
-            <td><button className="booking-id" onClick={() => { setTelegramLink(null); setTelegramLinkError(""); setViewing(reservation); }}>RSV-{reservation.id.replaceAll("-", "").slice(0, 12).toUpperCase()}</button></td>
+          {reservations.map((reservation) => <tr key={reservation.id} className="clickable-row" tabIndex={0} aria-label={`Open reservation for ${customerNameForDisplay(reservation.customer_name, leads.find((lead) => lead.id === reservation.lead_id)?.source)}`} onClick={() => { setTelegramLink(null); setTelegramLinkError(""); setViewing(reservation); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setTelegramLink(null); setTelegramLinkError(""); setViewing(reservation); } }}>
+            <td><button className="booking-id" onClick={(event) => { event.stopPropagation(); setTelegramLink(null); setTelegramLinkError(""); setViewing(reservation); }}>RSV-{reservation.id.replaceAll("-", "").slice(0, 12).toUpperCase()}</button></td>
             <td><div className="booking-property"><img src={reservation.property_image || stockPropertyImageForName(reservation.property_name)} alt={reservation.property_name} onError={(event) => { event.currentTarget.src = stockPropertyImageForName(reservation.property_name); }} /><div><b className="regular">{reservation.property_name}</b><span className="booking-location">{reservation.property_location || reservation.property_city}</span></div></div></td>
-            <td><div className="person"><Avatar initials={reservation.customer_name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}/><div><b>{reservation.customer_name}</b><span>{reservation.customer_phone}</span></div></div></td>
+            <td><div className="person"><Avatar initials={customerInitials(reservation.customer_name, leads.find((lead) => lead.id === reservation.lead_id)?.source)}/><div><b><CustomerName name={reservation.customer_name} channel={leads.find((lead) => lead.id === reservation.lead_id)?.source}/></b>{reservation.customer_phone && <span>{reservation.customer_phone}</span>}</div></div></td>
             <td><b>{new Date(`${reservation.reservation_date}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" })}</b><span className="booking-location">Expires {reservation.expires_on}</span></td>
             <td>{money(reservation.amount)}<span className="booking-location">{reservation.payment_status}</span></td><td>{reservation.assigned_to_name || "Unassigned"}</td>
             <td><Badge tone={statusTone(reservation.status)}>{reservation.status}</Badge></td>
-            <td><div className="booking-actions"><button onClick={() => { setTelegramLink(null); setTelegramLinkError(""); setViewing(reservation); }}>History</button><button onClick={() => { setEditing(reservation); setFormOpen(true); }}>Edit</button>{active(reservation.status) && reservation.status !== "Confirmed" && <button onClick={() => void changeStatus(reservation, "Confirmed")}>Confirm</button>}{active(reservation.status) && <button className="cancel-booking" onClick={() => setCancelTarget(reservation)}>Cancel</button>}</div></td>
+            <td onClick={(event) => event.stopPropagation()}><div className="booking-actions"><button onClick={() => { setTelegramLink(null); setTelegramLinkError(""); setViewing(reservation); }}>History</button><button onClick={() => { setEditing(reservation); setFormOpen(true); }}>Edit</button>{active(reservation.status) && reservation.status !== "Confirmed" && <button onClick={() => void changeStatus(reservation, "Confirmed")}>Confirm</button>}{active(reservation.status) && <button className="cancel-booking" onClick={() => setCancelTarget(reservation)}>Cancel</button>}</div></td>
           </tr>)}
-        </tbody></table>{!reservations.length && <div className="booking-empty">No property reservations yet.</div>}</div>}
+        </tbody></table>{!loading && !reservations.length && <EmptyState icon="deal" title={query || statusFilter !== "All" ? "No matching reservations" : "No reservations yet"} description={query || statusFilter !== "All" ? "Try another search or status filter." : "Create a reservation from a completed site visit."} actionLabel={query || statusFilter !== "All" ? "Clear filters" : "New reservation"} onAction={() => { if (query || statusFilter !== "All") { setQuery(""); setStatusFilter("All"); } else openNew(); }} />}</div>}
       {error && reservations.length > 0 && <p className="auth-error" role="alert">{error}</p>}
     </div>
     {!loading && total > pageSize && <div className="booking-pagination">
@@ -1435,7 +1705,7 @@ function Customers({ setPage }: { setPage: (page: Page) => void }) {
     <div className="table-card card">
       <div className="table-tools"><div className="search-box"><Icon name="search"/><input placeholder="Search customer, phone, email or property..." value={query} onChange={(event) => setQuery(event.target.value)}/></div></div>
       {error && <p className="auth-error" role="alert">{error}</p>}
-      {loading ? <div className="booking-empty">Loading customer records...</div> :
+      {loading ? <LoadingSkeleton rows={5} /> :
         <div className="table-wrap"><table><thead><tr><th>Customer</th><th>Contact</th><th>Property enquiry</th><th>Source</th><th>Leads</th></tr></thead><tbody>
           {visible.map((customer) => <tr key={customer.id} className="clickable-row" tabIndex={0} onClick={() => setSelected(customer)} onKeyDown={(event) => {
             if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
@@ -1443,17 +1713,17 @@ function Customers({ setPage }: { setPage: (page: Page) => void }) {
               setSelected(customer);
             }
           }}>
-            <td><div className="person"><Avatar initials={customer.full_name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2)}/><div><b>{customer.full_name}</b><span>{customer.status}</span></div></div></td>
-            <td><b className="regular">{customer.phone || "Not provided"}</b><span className="booking-location">{customer.email || "Not provided"}</span></td>
+            <td><div className="person"><Avatar initials={customerInitials(customer.full_name, customer.source)}/><div><b><CustomerName name={customer.full_name} channel={customer.source}/></b><span>{customer.status}</span></div></div></td>
+            <td>{customer.phone && <b className="regular">{customer.phone}</b>}{customer.email && <span className="booking-location">{customer.email}</span>}</td>
             <td><b className="regular">{customer.interested_property_name || "Not linked"}</b><span className="booking-location">{customer.preferred_location || "No location requirement"}</span></td>
             <td>{customer.source}</td><td>{customer.lead_count}</td>
           </tr>)}
-        </tbody></table>{visible.length === 0 && <div className="booking-empty">No customer records match this search.</div>}</div>}
+        </tbody></table>{visible.length === 0 && <EmptyState icon="users" title="No matching customers" description="Try a different name, phone, email or property search." actionLabel={query ? "Clear search" : undefined} onAction={() => setQuery("")} />}</div>}
     </div>
     {selected && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}><section className="modal lead-detail-modal">
-      <header><div><span className="eyebrow">CUSTOMER DETAILS</span><h2>{selected.full_name}</h2></div><button onClick={() => setSelected(null)} aria-label="Close customer details"><Icon name="close"/></button></header>
+      <header><div><span className="eyebrow">CUSTOMER DETAILS</span><h2><CustomerName name={selected.full_name} channel={selected.source}/></h2></div><button onClick={() => setSelected(null)} aria-label="Close customer details"><Icon name="close"/></button></header>
       <div className="lead-detail-grid">
-        <div><span>PHONE</span><b>{selected.phone || "Not provided"}</b></div><div><span>EMAIL</span><b>{selected.email || "Not provided"}</b></div>
+        {selected.phone && <div><span>PHONE</span><b>{selected.phone}</b></div>}{selected.email && <div><span>EMAIL</span><b>{selected.email}</b></div>}
         <div><span>PROPERTY ENQUIRY</span><b>{selected.interested_property_name || "Not linked"}</b></div><div><span>SOURCE</span><b>{selected.source}</b></div>
         <div><span>BUDGET</span><b>{selected.budget === null ? "Not provided" : formatINR(selected.budget)}</b></div><div><span>LEADS</span><b>{selected.lead_count}</b></div>
       </div>
@@ -1462,12 +1732,14 @@ function Customers({ setPage }: { setPage: (page: Page) => void }) {
   </div>;
 }
 
-function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
+function Leads({ openModal, reloadKey, properties, setPage, onChanged, initialLead, onInitialLeadOpened }: {
   openModal: () => void;
   reloadKey: number;
   properties: CrmProperty[];
   setPage: (page: Page) => void;
   onChanged: () => void;
+  initialLead?: CrmLead | null;
+  onInitialLeadOpened?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -1475,6 +1747,7 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
   const [total, setTotal] = useState(0);
   const [page, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
   const [selectedLead, setSelectedLead] = useState<CrmLead | null>(null);
   const [editing, setEditing] = useState(false);
@@ -1483,6 +1756,13 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
   const [telegramLinkBusy, setTelegramLinkBusy] = useState(false);
   const [telegramLinkError, setTelegramLinkError] = useState("");
   const pageSize = 10;
+
+  useEffect(() => {
+    if (!initialLead) return;
+    setSelectedLead(initialLead);
+    setEditing(false);
+    onInitialLeadOpened?.();
+  }, [initialLead, onInitialLeadOpened]);
 
   useEffect(() => {
     setLoading(true);
@@ -1499,7 +1779,10 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
         : current);
       setError("");
     }).catch((loadError) => setError(loadError instanceof Error ? loadError.message : "Unable to load leads."))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        setLoading(false);
+        setHasLoaded(true);
+      });
   }, [query, statusFilter, page, reloadKey]);
 
   const exportLeads = async () => {
@@ -1631,7 +1914,7 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
             key={lead.id}
             className="clickable-row"
             tabIndex={0}
-            aria-label={`Open lead ${lead.customer_name}`}
+            aria-label={`Open lead ${customerNameForDisplay(lead.customer_name, lead.source)}`}
             onClick={() => { setSelectedLead(lead); setEditing(false); }}
             onKeyDown={(event) => {
               if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
@@ -1641,7 +1924,7 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
               }
             }}
           >
-            <td><div className="person"><Avatar initials={leadDisplayName(lead).split(" ").map((part) => part[0]).join("").slice(0, 2)} /><div><b>{leadDisplayName(lead)}</b><span>{lead.email || lead.phone || "No contact details provided"}</span></div></div></td>
+            <td><div className="person"><Avatar initials={customerInitials(lead.customer_name, lead.source)} /><div><b><CustomerName name={lead.customer_name} channel={lead.source}/></b>{(lead.email || lead.phone) && <span>{lead.email || lead.phone}</span>}</div></div></td>
             <td><b className="regular">{lead.property_name || "Not linked"}</b><span className="booking-location">{[lead.property_type, lead.property_location, lead.property_city].filter(Boolean).join(" · ") || "No property details"}</span><span className="booking-location">{lead.property_price === null || lead.property_price === undefined ? "Price not available" : formatINR(lead.property_price)}</span></td>
             <td>{lead.budget === null ? "—" : formatINR(lead.budget)}</td>
             <td>{lead.phone}</td>
@@ -1662,8 +1945,8 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
           </tr>)}</tbody>
         </table>
       </div>
-      {loading && <div className="booking-empty">Loading leads...</div>}
-      {!loading && leads.length === 0 && <div className="booking-empty">No CRM leads match this search or status.</div>}
+      {loading && !hasLoaded && <LoadingSkeleton rows={5} />}
+      {!loading && hasLoaded && leads.length === 0 && <EmptyState icon="users" title={query || statusFilter ? "No matching leads" : "No leads yet"} description={query || statusFilter ? "Try another search or clear the status filter." : "Create a lead to start tracking a customer enquiry."} actionLabel={query || statusFilter ? "Clear filters" : "Add lead"} onAction={() => { if (query || statusFilter) { setQuery(""); setStatusFilter(""); } else openModal(); }} />}
       <div className="pagination">
         <span>Showing {leads.length ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, total)} of {total} CRM leads</span>
         <div>
@@ -1675,7 +1958,7 @@ function Leads({ openModal, reloadKey, properties, setPage, onChanged }: {
     </div>
     {selectedLead && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setSelectedLead(null); setEditing(false); } }}>
       <section className="modal lead-detail-modal" role="dialog" aria-modal="true" aria-labelledby="lead-details-title">
-        <header><div><span className="eyebrow">{editing ? "EDIT CRM LEAD" : "LEAD DETAILS"}</span><h2 id="lead-details-title">{editing ? "Update lead" : leadDisplayName(selectedLead)}</h2></div><button onClick={() => { setSelectedLead(null); setEditing(false); }} aria-label="Close lead details"><Icon name="close" /></button></header>
+        <header><div><span className="eyebrow">{editing ? "EDIT CRM LEAD" : "LEAD DETAILS"}</span><h2 id="lead-details-title">{editing ? "Update lead" : <CustomerName name={selectedLead.customer_name} channel={selectedLead.source}/>}</h2></div><button onClick={() => { setSelectedLead(null); setEditing(false); }} aria-label="Close lead details"><Icon name="close" /></button></header>
         {editing ? <form onSubmit={saveLead}>
           <div className="form-grid">
             <label>Full name<input name="customer_name" required minLength={2} defaultValue={selectedLead.customer_name} /></label>
@@ -1733,17 +2016,20 @@ function PropertyImage({ property, src, alt, className = "" }: {
     : <div className={`property-image-fallback ${className}`} role="img" aria-label="Property photo unavailable"><Icon name="building" size={28}/><span>Property photo unavailable</span></div>;
 }
 
-function Properties({ openModal, onEditProperty, reloadKey, canManage }: {
+function Properties({ openModal, onEditProperty, reloadKey, canManage, initialProperty, onInitialPropertyOpened }: {
   openModal: () => void;
   onEditProperty: (property: CrmProperty) => void;
   reloadKey: number;
   canManage: boolean;
+  initialProperty?: CrmProperty | null;
+  onInitialPropertyOpened?: () => void;
 }) {
   const [grid, setGrid] = useState(true);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("All statuses");
   const [properties, setProperties] = useState<CrmProperty[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [localReload, setLocalReload] = useState(0);
@@ -1760,7 +2046,10 @@ function Properties({ openModal, onEditProperty, reloadKey, canManage }: {
       setProperties(result.properties);
       setError("");
     }).catch((loadError) => setError(loadError instanceof Error ? loadError.message : "Unable to load properties."))
-      .finally(() => setLoading(false));
+      .finally(() => {
+        setLoading(false);
+        setHasLoaded(true);
+      });
   }, [query, reloadKey, localReload]);
   useEffect(() => {
     if (!viewing) return undefined;
@@ -1790,6 +2079,11 @@ function Properties({ openModal, onEditProperty, reloadKey, canManage }: {
       setDetailLoading(false);
     }
   };
+  useEffect(() => {
+    if (!initialProperty) return;
+    void showDetails(initialProperty);
+    onInitialPropertyOpened?.();
+  }, [initialProperty, onInitialPropertyOpened]);
   const archiveProperty = async () => {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
@@ -1820,16 +2114,16 @@ function Properties({ openModal, onEditProperty, reloadKey, canManage }: {
     <div className="toolbar card"><div className="search-box"><Icon name="search"/><input placeholder="Search by name, location or ID" value={query} onChange={(event) => setQuery(event.target.value)} /></div><div className="toolbar-actions"><select className="booking-filter" aria-label="Filter properties by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>{["All statuses", "Available", "Reserved", "Pending", "Sold"].map((status) => <option key={status}>{status}</option>)}</select><div className="view-toggle"><button className={grid?"active":""} onClick={()=>setGrid(true)} aria-label="Grid view"><Icon name="grid"/></button><button className={!grid?"active":""} onClick={()=>setGrid(false)} aria-label="List view"><Icon name="menu"/></button></div></div></div>
     {error && <p className="auth-error" role="alert">{error}</p>}
     {notice && <div className="booking-toast" role="status">{notice}</div>}
-    {loading ? <div className="card booking-empty">Loading CRM properties...</div> : visible.length ? grid ? <div className="property-grid">{visible.map((property)=><article className="property-card card" key={property.id}>
+    {loading && !hasLoaded ? <LoadingSkeleton rows={4} /> : visible.length ? grid ? <div className="property-grid">{visible.map((property)=><article className="property-card card" key={property.id}>
       <div className="property-image"><PropertyImage property={property} src={imageFor(property)} alt={property.name}/><Badge tone={statusTone(property.availability)}>{property.availability}</Badge><span className="property-photo-count">{property.images.length ? `${property.images.length} photo${property.images.length === 1 ? "" : "s"}` : "Stock photo"}</span></div>
       <div className="property-body"><small>{property.property_code || property.id} · {property.property_type}</small><h3>{property.name} {property.is_demo && <Badge tone="amber">Demo</Badge>}</h3><p><Icon name="pin" size={14}/>{property.location}, {property.city}</p><b>{formatINR(property.price)}</b><div>{[property.bedrooms === null ? null : `${property.bedrooms} beds`, property.bathrooms === null ? null : `${property.bathrooms} baths`, property.square_feet === null ? null : `${property.square_feet} sq ft`].filter(Boolean).join(" · ") || "Specifications not provided"}</div><div className="property-amenities">{property.amenities.map((amenity) => <span key={amenity}>{amenity}</span>)}</div></div>
       <footer><span>{property.furnishing}</span><div className="property-card-actions"><button onClick={() => void showDetails(property)}>View details <Icon name="arrow" size={14}/></button>{canManage && <><button onClick={() => onEditProperty(property)}>Edit</button><button className="property-delete-action" onClick={() => confirmDelete(property)}>Delete</button></>}</div></footer>
     </article>)}</div> :
-      <div className="table-card card"><div className="table-wrap"><table><thead><tr><th>Property</th><th>Type</th><th>Location</th><th>Price</th><th>Status</th><th>Actions</th></tr></thead><tbody>{visible.map((property)=><tr key={property.id}><td><div className="property-table-name"><PropertyImage property={property} src={imageFor(property)} alt=""/><div><b>{property.name}</b><span>{property.property_code || property.id}{property.is_demo && <Badge tone="amber">Demo</Badge>}</span></div></div></td><td>{property.property_type}</td><td>{property.location}, {property.city}</td><td><b>{formatINR(property.price)}</b></td><td><Badge tone={statusTone(property.availability)}>{property.availability}</Badge></td><td><div className="booking-actions"><button onClick={() => void showDetails(property)}>View details</button>{canManage && <><button onClick={() => onEditProperty(property)}>Edit</button><button className="cancel-booking" onClick={() => confirmDelete(property)}>Delete</button></>}</div></td></tr>)}</tbody></table></div></div> : <div className="card booking-empty">No CRM properties match your search or filters.</div>}
+      <div className="table-card card"><div className="table-wrap"><table><thead><tr><th>Property</th><th>Type</th><th>Location</th><th>Price</th><th>Status</th><th>Actions</th></tr></thead><tbody>{visible.map((property)=><tr key={property.id} className="clickable-row" tabIndex={0} aria-label={`Open property ${property.name}`} onClick={() => void showDetails(property)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); void showDetails(property); } }}><td><div className="property-table-name"><PropertyImage property={property} src={imageFor(property)} alt=""/><div><b>{property.name}</b><span>{property.property_code || property.id}{property.is_demo && <Badge tone="amber">Demo</Badge>}</span></div></div></td><td>{property.property_type}</td><td>{property.location}, {property.city}</td><td><b>{formatINR(property.price)}</b></td><td><Badge tone={statusTone(property.availability)}>{property.availability}</Badge></td><td onClick={(event) => event.stopPropagation()}><div className="booking-actions"><button onClick={() => void showDetails(property)}>View details</button>{canManage && <><button onClick={() => onEditProperty(property)}>Edit</button><button className="cancel-booking" onClick={() => confirmDelete(property)}>Delete</button></>}</div></td></tr>)}</tbody></table></div></div> : <EmptyState icon="building" title={query || statusFilter !== "All statuses" ? "No matching properties" : "No properties yet"} description={query || statusFilter !== "All statuses" ? "Try another search or clear the status filter." : "Add a property to start building your inventory."} actionLabel={query || statusFilter !== "All statuses" ? "Clear filters" : canManage ? "Add property" : undefined} onAction={() => { if (query || statusFilter !== "All statuses") { setQuery(""); setStatusFilter("All statuses"); } else openModal(); }} />}
     {viewing && <div className="modal-backdrop property-details-backdrop">
       <section className="modal property-details-modal" role="dialog" aria-modal="true" aria-labelledby="property-details-title">
         <header><div><span className="eyebrow">PROPERTY OVERVIEW · {viewing.property_code || viewing.id}</span><h2 id="property-details-title">{viewing.name}</h2></div><button onClick={() => setViewing(null)} aria-label="Close property details"><Icon name="close"/></button></header>
-        {detailLoading ? <div className="booking-empty">Loading property details...</div> : detailError ? <p className="auth-error" role="alert">{detailError}</p> : <div className="property-details-layout">
+        {detailLoading ? <LoadingSkeleton rows={3} /> : detailError ? <p className="auth-error" role="alert">{detailError}</p> : <div className="property-details-layout">
           <div className="property-details-gallery"><PropertyImage property={viewing} src={gallery[galleryIndex] || imageFor(viewing)} alt={viewing.name} className="property-details-main-image"/>
             {gallery.length > 1 && <div className="property-gallery-thumbnails">{gallery.map((image, index) => <button key={`${image}-${index}`} className={index === galleryIndex ? "active" : ""} onClick={() => setGalleryIndex(index)} aria-label={`Show property photo ${index + 1}`}><PropertyImage property={viewing} src={image} alt=""/></button>)}</div>}
           </div>
@@ -2258,9 +2552,14 @@ function Deals({ properties, reloadKey, onChanged, canManage }: {
     {total > 0 && view === "list" && <div className="deal-list-card card">
       <div className="table-wrap"><table>
         <thead><tr><th>Deal</th><th>Customer</th><th>Property</th><th>Owner</th><th>Value</th><th>Stage</th><th>Expected close</th><th>Actions</th></tr></thead>
-        <tbody>{deals.map((deal) => <tr key={deal.id} onClick={() => setDetailDeal(deal)}>
+        <tbody>{deals.map((deal) => <tr key={deal.id} className="clickable-row" tabIndex={0} aria-label={`Open deal ${deal.title}`} onClick={() => setDetailDeal(deal)} onKeyDown={(event) => {
+          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            setDetailDeal(deal);
+          }
+        }}>
           <td><button className="deal-table-link" type="button" onClick={(event) => { event.stopPropagation(); setDetailDeal(deal); }}>{deal.title}<span>{`DL-${deal.id.slice(0, 6).toUpperCase()}`}</span></button></td>
-          <td>{deal.lead_name}<small>{deal.lead_phone || deal.lead_email || "Contact not provided"}</small></td>
+          <td>{deal.lead_name}{(deal.lead_phone || deal.lead_email) && <small>{deal.lead_phone || deal.lead_email}</small>}</td>
           <td>{deal.property_name}<small>{[deal.property_location, deal.property_city].filter(Boolean).join(", ")}</small></td>
           <td>{deal.assigned_to_name || "Unassigned"}</td>
           <td><b>{formatINR(deal.amount)}</b></td>
@@ -2320,7 +2619,7 @@ function Deals({ properties, reloadKey, onChanged, canManage }: {
       <div className="deal-detail-summary"><Badge tone={dealStageTone(detailDeal.stage)}>{detailDeal.stage}</Badge><strong>{formatINR(detailDeal.amount)}</strong></div>
       <div className="deal-detail-grid">
         <div><span>CUSTOMER / LEAD</span><b>{detailDeal.lead_name}</b><small>{detailDeal.lead_id ? "Linked CRM lead" : "Standalone deal details"}</small></div>
-        <div><span>PHONE & EMAIL</span><b>{detailDeal.lead_phone || "Phone not provided"}</b><small>{detailDeal.lead_email || "Email not provided"}</small></div>
+        {(detailDeal.lead_phone || detailDeal.lead_email) && <div><span>PHONE & EMAIL</span>{detailDeal.lead_phone && <b>{detailDeal.lead_phone}</b>}{detailDeal.lead_email && <small>{detailDeal.lead_email}</small>}</div>}
         <div><span>PROPERTY</span><b>{detailDeal.property_name}</b><small>{[detailDeal.property_location, detailDeal.property_city].filter(Boolean).join(", ") || "Location not provided"}</small></div>
         <div><span>PROPERTY VALUE</span><b>{detailDeal.property_price === null ? "Not provided" : formatINR(detailDeal.property_price)}</b><small>{detailDeal.property_id ? "Linked CRM property" : "Standalone property details"}</small></div>
         <div><span>ASSIGNED EMPLOYEE</span><b>{detailDeal.assigned_to_name || "Unassigned"}</b><small>Created by {detailDeal.created_by_name || "CRM employee"}</small></div>
@@ -2380,10 +2679,12 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, on
   const [events, setEvents] = useState<CalendarItem[]>([]);
   const [upcomingEvents, setUpcomingEvents] = useState<CalendarItem[]>([]);
   const [upcomingLoading, setUpcomingLoading] = useState(true);
+  const [upcomingHasLoaded, setUpcomingHasLoaded] = useState(false);
   const [upcomingError, setUpcomingError] = useState("");
   const [employees, setEmployees] = useState<CrmEmployee[]>([]);
   const [leads, setLeads] = useState<CrmLead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
   const [eventOpen, setEventOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarItem | null>(null);
@@ -2416,7 +2717,12 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, on
       setError("");
     }).catch((loadError: unknown) => {
       if (active) setError(loadError instanceof Error ? loadError.message : "Unable to load calendar events.");
-    }).finally(() => { if (active) setLoading(false); });
+    }).finally(() => {
+      if (active) {
+        setLoading(false);
+        setHasLoaded(true);
+      }
+    });
     return () => { active = false; };
   }, [from, to, reloadKey]);
 
@@ -2432,7 +2738,12 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, on
       }
     }).catch((loadError: unknown) => {
       if (active) setUpcomingError(loadError instanceof Error ? loadError.message : "Unable to load upcoming events.");
-    }).finally(() => { if (active) setUpcomingLoading(false); });
+    }).finally(() => {
+      if (active) {
+        setUpcomingLoading(false);
+        setUpcomingHasLoaded(true);
+      }
+    });
     return () => { active = false; };
   }, [todayKey, reloadKey]);
 
@@ -2637,7 +2948,7 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, on
             </div>;
           })}
         </div>
-        {loading && <div className="booking-empty">Loading calendar events...</div>}
+        {loading && !hasLoaded && <LoadingSkeleton rows={4} />}
       </section>
       <aside className="calendar-side card" key={selectedDate}>
         <section className="calendar-panel-section">
@@ -2649,7 +2960,7 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, on
               <time>{eventTime(item.starts_at)}</time>
               <span><b>{item.lead_name || item.title}</b><small>{item.property_name || item.event_type} · {item.status || item.event_type}{item.assigned_to_name ? ` · ${item.assigned_to_name}` : ""}</small></span>
             </button>)}
-            {!loading && selectedDayEvents.length === 0 && <div className="calendar-empty">No matching events on this date.</div>}
+            {!loading && selectedDayEvents.length === 0 && <EmptyState icon="calendar" title="No events on this date" description="Add a calendar event or choose another day." actionLabel="Add event" onAction={() => openNewEvent()} />}
           </div>
           <Button secondary onClick={() => openNewEvent()}>Add event on this date</Button>
         </section>
@@ -2662,8 +2973,8 @@ function CalendarPage({ setPage, properties, reloadKey, onChanged, focusDate, on
               <span><b>{item.lead_name || item.title}</b><small>{new Date(item.starts_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })} · {item.property_name || item.event_type}</small></span>
             </button>)}
             {upcomingError && <p className="auth-error" role="alert">{upcomingError}</p>}
-            {!upcomingLoading && !upcomingError && upcomingPanelList.length === 0 && <div className="calendar-empty">No upcoming events.</div>}
-            {upcomingLoading && <div className="calendar-empty">Loading upcoming events...</div>}
+            {!upcomingLoading && !upcomingError && upcomingPanelList.length === 0 && <EmptyState icon="calendar" title="No upcoming events" description="Your next scheduled events will appear here." />}
+            {upcomingLoading && !upcomingHasLoaded && <LoadingSkeleton rows={2} />}
           </div>
         </section>
         <Button secondary onClick={() => setPage("Bookings")}>Open site visits</Button>
@@ -2853,6 +3164,7 @@ function Tasks({ properties, reloadKey, onChanged, user }: {
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
   const pageSize = 50;
   const crmProperties = properties.filter((property) => !property.is_demo);
@@ -2874,7 +3186,10 @@ function Tasks({ properties, reloadKey, onChanged, user }: {
       } catch (loadError: unknown) {
         if (active) setError(loadError instanceof Error ? loadError.message : "Unable to load tasks.");
       } finally {
-        if (active && showLoading) setLoading(false);
+        if (active && showLoading) {
+          setLoading(false);
+          setHasLoaded(true);
+        }
         loadingRequest = false;
       }
     };
@@ -2967,7 +3282,7 @@ function Tasks({ properties, reloadKey, onChanged, user }: {
       <div className="search-box"><Icon name="search" /><input placeholder="Search tasks, leads, or properties..." value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} /></div>
       <span>{loading ? "Loading tasks..." : `${total} matching task${total === 1 ? "" : "s"}`}</span>
     </div>
-    <div className="task-board">
+    {loading && !hasLoaded ? <LoadingSkeleton rows={5} /> : total === 0 ? <EmptyState icon="check" title={query ? "No matching tasks" : "No tasks yet"} description={query ? "Try another search or clear the current query." : "Create a task to keep important follow-ups moving."} actionLabel={query ? "Clear search" : user.role === "admin" ? "Create task" : undefined} onAction={() => { if (query) setQuery(""); else { setEditingTask(null); setFormOpen(true); } }} /> : <div className="task-board">
       {taskColumns.map(({ status, tone }) => <section key={status}>
         <header><div><i className={tone} /><b>{taskColumns.find((column) => column.status === status)?.label}</b><span>{status === "To do" ? summary.todo_count : status === "Accepted" ? summary.accepted_count : status === "In progress" ? summary.in_progress_count : summary.completed_count}</span></div></header>
         {tasks.filter((task) => task.status === status).map((task) => <article key={task.id} className={`task-card card ${task.status === "Completed" ? "task-done" : ""}`} onClick={() => setViewingTask(task)}>
@@ -2991,8 +3306,7 @@ function Tasks({ properties, reloadKey, onChanged, user }: {
         </article>)}
         {!loading && tasks.filter((task) => task.status === status).length === 0 && <div className="task-empty">No tasks in this status.</div>}
       </section>)}
-    </div>
-    {!loading && total === 0 && <div className="card deal-empty-main">{query ? "No CRM tasks match your search." : "No tasks have been created yet."}</div>}
+    </div>}
     {total > pageSize && <div className="pagination">
       <span>Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total} tasks</span>
       <div><button disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</button><span>Page {page} of {pageCount}</span><button disabled={page >= pageCount} onClick={() => setPage((current) => Math.min(pageCount, current + 1))}>Next</button></div>
@@ -3045,12 +3359,7 @@ function initials(name: string) {
 }
 
 function leadDisplayName(lead: CrmLead) {
-  if (lead.customer_name && lead.customer_name.toLowerCase() !== "new customer") return lead.customer_name;
-  const requirements = lead.requirements as Record<string, unknown> | null;
-  const location = typeof requirements?.location === "string" ? requirements.location : "";
-  const propertyType = typeof requirements?.property_type === "string" ? requirements.property_type : "";
-  const context = [location, propertyType].filter(Boolean).join(" · ");
-  return context ? `Customer enquiry · ${context}` : "Unnamed customer enquiry";
+  return customerNameForDisplay(lead.customer_name, lead.source);
 }
 
 function communicationTime(value: string) {
@@ -4594,11 +4903,11 @@ function Activity() {
     <div className="activity-layout">
       <section className="activity-feed card">
         <div className="tabs">{["All activity", "Leads", "Deals", "Team"].map((tab) => <button key={tab} className={filter === tab ? "active" : ""} onClick={() => setFilter(tab)}>{tab}</button>)}</div>
-        {loading ? <div className="communication-state">Loading CRM activity...</div> : visible.map((item) => <div className="activity-item" key={item.id}>
+        {loading ? <LoadingSkeleton rows={4} /> : visible.map((item) => <div className="activity-item" key={item.id}>
           <div className={`activity-icon ${item.tone}`}><Icon name={item.icon}/></div>
           <div><b>{item.title}</b><p>{item.detail}</p><span>{communicationTime(item.timestamp)}</span></div>
         </div>)}
-        {!loading && visible.length === 0 && <div className="communication-state">No matching CRM activity.</div>}
+        {!loading && visible.length === 0 && <EmptyState icon="clock" title={filter === "All activity" ? "No activity yet" : `No ${filter.toLowerCase()} activity`} description="CRM updates will appear here as your team works." actionLabel={filter === "All activity" ? undefined : "Show all activity"} onAction={() => setFilter("All activity")} />}
       </section>
       <aside className="activity-insights card">
         <span className="section-kicker">CRM ACTIVITY</span><h3>Record counts</h3>
@@ -4618,6 +4927,7 @@ function Reports() {
   const [employees, setEmployees] = useState<CrmEmployee[]>([]);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof getReportSummary>> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
@@ -4630,6 +4940,7 @@ function Reports() {
       if (active) setError(issue instanceof Error ? issue.message : "Unable to load reports.");
     }).finally(() => {
       if (active) setLoading(false);
+      if (active) setHasLoaded(true);
     });
     return () => { active = false; };
   }, [period, employeeId]);
@@ -4638,6 +4949,7 @@ function Reports() {
   const topEmployees = summary?.employee_performance || [];
   const chartRows = summary?.monthly.revenue || [];
   const chartValues = chartRows.map((item) => item.revenue);
+  const hasOperationalData = Boolean(summary && Object.values(summary.totals).some((value) => value > 0));
   const chartLabels = chartRows.map(({ month }) => {
     const [year, monthNumber] = month.split("-").map(Number);
     return new Date(Date.UTC(year, monthNumber - 1, 1))
@@ -4648,7 +4960,7 @@ function Reports() {
     <PageHead eyebrow="BUSINESS INTELLIGENCE" title="Reports & analytics" text="CRM records, converted to Indian Rupees. Demo listings are labelled." />
     <div className="report-filter card"><div><label>REPORT PERIOD<select value={period} onChange={(event) => setPeriod(event.target.value)}><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select></label><label>TEAM<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">All employees</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.display_name}</option>)}</select></label><label>PIPELINE<select><option>All pipelines</option></select></label></div></div>
     {error && <p className="auth-error" role="alert">{error}</p>}
-    {loading ? <div className="card booking-empty">Loading CRM reports...</div> :
+    {loading && !hasLoaded ? <LoadingSkeleton rows={4} /> :
       <>
         <div className="metrics-grid">
           <Metric icon="chart" label="Won deal value" value={formatINR(revenue)} delta={`${summary?.deals.closed_won || 0} deals updated in period`} color="green"/>
@@ -4658,9 +4970,9 @@ function Reports() {
         </div>
         <div className="reports-grid">
           <RevenueChart values={chartValues} labels={chartLabels}/>
-          <section className="card source-chart"><div className="section-title"><div><span className="section-kicker">CRM TOTALS</span><h3>Operational mix</h3></div></div><div className="donut large"><div><b>{summary?.totals.customers || 0}</b><span>Total customers</span></div></div><div className="legend two-col"><span><i className="blue"/>Properties incl. demos<b>{summary?.totals.properties || 0}</b></span><span><i className="amber"/>Demo properties<b>{summary?.totals.demo_properties || 0}</b></span><span><i className="violet"/>Bookings<b>{summary?.totals.site_visits || 0}</b></span><span><i className="amber"/>Reservations<b>{summary?.totals.reservations || 0}</b></span><span><i className="green"/>Tasks<b>{summary?.totals.tasks || 0}</b></span></div></section>
+          <section className="card source-chart"><div className="section-title"><div><span className="section-kicker">CRM TOTALS</span><h3>Operational mix</h3></div></div>{hasOperationalData ? <><div className="donut large"><div><b>{summary?.totals.customers || 0}</b><span>Total customers</span></div></div><div className="legend two-col"><span><i className="blue"/>Properties incl. demos<b>{summary?.totals.properties || 0}</b></span><span><i className="amber"/>Demo properties<b>{summary?.totals.demo_properties || 0}</b></span><span><i className="violet"/>Bookings<b>{summary?.totals.site_visits || 0}</b></span><span><i className="amber"/>Reservations<b>{summary?.totals.reservations || 0}</b></span><span><i className="green"/>Tasks<b>{summary?.totals.tasks || 0}</b></span></div></> : <div className="chart-no-data"><Icon name="chart" size={20}/><span>No data yet</span></div>}</section>
         </div>
-        <section className="card performance-table"><div className="section-title"><div><span className="section-kicker">TEAM PERFORMANCE</span><h3>Employee results</h3></div></div><table><thead><tr><th>Employee</th><th>Bookings</th><th>Reservations</th><th>Completed tasks</th><th>Won deal value</th></tr></thead><tbody>{topEmployees.map((employee) => <tr key={employee.employee_id}><td><b>{employee.employee_name}</b></td><td>{employee.bookings}</td><td>{employee.reservations}</td><td>{employee.completed_tasks}</td><td><b>{formatINR(employee.revenue)}</b></td></tr>)}</tbody></table></section>
+        <section className="card performance-table"><div className="section-title"><div><span className="section-kicker">TEAM PERFORMANCE</span><h3>Employee results</h3></div></div>{topEmployees.length ? <table><thead><tr><th>Employee</th><th>Bookings</th><th>Reservations</th><th>Completed tasks</th><th>Won deal value</th></tr></thead><tbody>{topEmployees.map((employee) => <tr key={employee.employee_id}><td><b>{employee.employee_name}</b></td><td>{employee.bookings}</td><td>{employee.reservations}</td><td>{employee.completed_tasks}</td><td><b>{formatINR(employee.revenue)}</b></td></tr>)}</tbody></table> : <EmptyState icon="team" title="No team results yet" description="Employee performance will appear once activity is recorded." />}</section>
       </>}
   </div>;
 }
@@ -4772,7 +5084,6 @@ function SiteVisitNotificationCard({
     : item.channel === "live_chat"
       ? "Live Chat"
       : item.channel || "Conversation";
-  const customerName = item.customer_name || "Customer";
   const otherOwner = Boolean(item.assigned_to && item.assigned_to !== currentUserId);
   const propertyLocation = (isCallbackRequest ? item.callback_location : null)
     || [item.property_location, item.property_city]
@@ -4823,12 +5134,48 @@ function SiteVisitNotificationCard({
       : item.body || item.additional_question;
   const feedSummary = feedSummaryValue?.trim() === item.title.trim() ? "" : feedSummaryValue;
 
+  if (compact) {
+    const message = item.body?.trim() || item.additional_question?.trim() || item.title;
+    const canTakeOver = Boolean(item.conversation_id && !otherOwner && !isCallbackRequest);
+    return <article className={`site-visit-notification compact ${item.response_status === "Overdue" ? "overdue" : ""}`}>
+      <header className="site-visit-notification-head">
+        <div className="site-visit-notification-brand">X</div>
+        <div>
+          <b>{isCallbackRequest ? "CALLBACK REQUEST" : isAssistance ? "ASSISTANCE REQUEST" : isCustomerMessage ? "CUSTOMER MESSAGE" : "SITE VISIT BOOKING"}</b>
+          <span>{notificationTimeInKolkata(item.created_at)} IST · {channelLabel}</span>
+        </div>
+        {onDismiss && <button type="button" className="site-visit-dismiss" aria-label="Dismiss notification" onClick={() => void runAction(() => onDismiss(item))}><Icon name="close"/></button>}
+      </header>
+      <div className="toast-customer">
+        <Avatar initials={customerInitials(item.customer_name, item.channel)} size="sm"/>
+        <b><CustomerName name={item.customer_name} channel={item.channel}/></b>
+        {item.property_name && <span>{item.property_name}</span>}
+      </div>
+      <p className="toast-message">{message}</p>
+      {item.response_deadline_at && <NotificationCountdown notification={item}/>}
+      {error && <p className="notification-action-error" role="alert">{error}</p>}
+      <footer className="site-visit-notification-actions toast-main-actions">
+        <button type="button" disabled={!item.conversation_id} onClick={() => item.conversation_id && void runAction(() => onOpenConversation(item.conversation_id!, item.channel, item.id))}>Open conversation</button>
+        <button type="button" className="takeover" disabled={busy || !canTakeOver} onClick={() => void takeOver()}>{busy ? "Taking over…" : "Take over"}</button>
+      </footer>
+      <details className="toast-more">
+        <summary>More</summary>
+        <div>
+          <button type="button" onClick={() => void runAction(() => onViewDetails(item))}>View details</button>
+          {item.conversation_id && <button type="button" onClick={() => void runAction(() => onAssign(item))}>{otherOwner ? "Reassign employee" : "Assign employee"}</button>}
+          {isCallbackRequest && item.assigned_to && (isAdmin || item.assigned_to === currentUserId) && item.requested_callback_date && item.requested_callback_time && !item.callback_confirmed_at && <button type="button" onClick={() => void runAction(() => onConfirmCallbackTime(item))}>Confirm requested time</button>}
+          {!item.acknowledged_at && <button type="button" onClick={() => void runAction(markHandled)}>Mark handled</button>}
+        </div>
+      </details>
+    </article>;
+  }
+
   if (feedCard) {
     return <article className={`notification-feed-card ${item.read_at ? "read" : "unread"}`}>
       <header>
-        <Avatar initials={customerName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}/>
+        <Avatar initials={customerInitials(item.customer_name, item.channel)}/>
         <div className="notification-feed-card-main">
-          <div className="notification-feed-card-title"><b>{customerName}</b><Badge tone={toneForNotification(item.kind)}>{notificationTypeLabel(item.kind)}</Badge></div>
+          <div className="notification-feed-card-title"><b><CustomerName name={item.customer_name} channel={item.channel}/></b><Badge tone={toneForNotification(item.kind)}>{notificationTypeLabel(item.kind)}</Badge></div>
           <span>{notificationTimeInKolkata(item.created_at)} IST · {channelLabel}</span>
         </div>
         <div className="notification-feed-card-assignee"><span>Assigned employee</span><b>{item.assigned_to_name || "Unassigned"}</b></div>
@@ -4838,8 +5185,8 @@ function SiteVisitNotificationCard({
       <details className="notification-delivery-details">
         <summary>Delivery details</summary>
         <div>
-          <span>Email: {item.email || "Not provided"}</span>
-          <span>Phone: {item.phone || "Not provided"}</span>
+          {item.email && <span>Email: {item.email}</span>}
+          {item.phone && <span>Phone: {item.phone}</span>}
           <span>Notification status: {item.notification_state}</span>
           {isCallbackRequest && <>
             <span>Employee email: {item.employee_email_status || "Not queued"}</span>
@@ -4874,10 +5221,10 @@ function SiteVisitNotificationCard({
       {onDismiss && <button type="button" className="site-visit-dismiss" aria-label="Dismiss notification" onClick={() => void runAction(() => onDismiss(item))}><Icon name="close"/></button>}
     </header>
     <div className="site-visit-customer">
-      <Avatar initials={customerName.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}/>
+      <Avatar initials={customerInitials(item.customer_name, item.channel)}/>
       <div>
-        <b>{customerName}</b>
-        <span>{item.phone || "Phone not provided"}</span>
+        <b><CustomerName name={item.customer_name} channel={item.channel}/></b>
+        {item.phone && <span>{item.phone}</span>}
         {item.email && <span>{item.email}</span>}
       </div>
       {item.assigned_to_name
@@ -4969,8 +5316,8 @@ function NotificationAssignmentDialog({
         <button type="button" onClick={onClose} disabled={busy} aria-label="Close dialog"><Icon name="close"/></button>
       </header>
       <div className="notification-assignment-summary">
-        <b>{notification.customer_name || "Customer"} · {notification.kind === "callback_request" ? "Phone callback" : notification.property_name || "Site visit"}</b>
-        <span>{notification.phone || "Phone not provided"}</span>
+        <b><CustomerName name={notification.customer_name} channel={notification.channel}/> · {notification.kind === "callback_request" ? "Phone callback" : notification.property_name || "Site visit"}</b>
+        {notification.phone && <span>{notification.phone}</span>}
       </div>
       <label className="notification-assignment-label">Assign to
         <select value={selected} onChange={(event) => setSelected(event.target.value)} disabled={busy || employees.length === 0}>
@@ -5201,13 +5548,13 @@ function NotificationDetailsDialog({
       style={{ width: "min(480px, calc(100vw - 32px))", maxWidth: 480, maxHeight: "80vh", overflowY: "auto", overflowX: "hidden", boxSizing: "border-box" }}
     >
       <header>
-        <div><h2 id="notification-details-title">{item.customer_name || "Customer"}</h2></div>
+        <div><h2 id="notification-details-title"><CustomerName name={item.customer_name} channel={item.channel}/></h2></div>
         <button type="button" onClick={onClose} aria-label="Close details"><Icon name="close"/></button>
       </header>
       <div className="booking-detail-grid" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
         <div><span>PROPERTY</span><b>{item.property_name || "No property selected"}</b></div>
-        <div><span>PHONE</span><b>{item.phone || "Not provided"}</b></div>
-        <div><span>EMAIL</span><b>{item.email || "Not provided"}</b></div>
+        {item.phone && <div><span>PHONE</span><b>{item.phone}</b></div>}
+        {item.email && <div><span>EMAIL</span><b>{item.email}</b></div>}
         {item.starts_at && <div><span>VISIT</span><b>{notificationDateInKolkata(item.starts_at)} · {notificationVisitTimeInKolkata(item.starts_at)} IST</b></div>}
         <div><span>ASSIGNED EMPLOYEE</span><b>{item.assigned_to_name || "Not assigned"}</b></div>
         <div><span>STATUS</span><b>{item.notification_state}</b></div>
@@ -5406,9 +5753,9 @@ function Notifications({
             Unread <span>{unreadCount}</span>
           </button>
         </div>
-        {loading && <div className="communication-state">Loading notifications...</div>}
+        {loading && <LoadingSkeleton rows={4} />}
         {!loading && visible.length === 0 && !error && (
-          <div className="communication-state">{unreadOnly ? "No unread notifications." : "No notifications yet."}</div>
+          <EmptyState icon="bell" title={unreadOnly ? "You're all caught up" : "No notifications yet"} description={unreadOnly ? "There are no unread requests waiting for you." : "New customer and team updates will appear here."} actionLabel={unreadOnly ? "View all notifications" : undefined} onAction={() => setUnreadOnly(false)} />
         )}
         <div className={`notification-feed-list ${loading ? "" : "is-loaded"}`}>
           {groupedNotifications.map((group) => group.items.length > 0 && <section className="notification-day-group" key={group.label}>
@@ -6071,8 +6418,10 @@ function App() {
   const [page,setPage]=useState<Page>("Dashboard");
   const [collapsed,setCollapsed]=useState(false);
   const [mobileOpen,setMobileOpen]=useState(false);
-  const [dark,setDark]=useState(false);
+  const [dark,setDark]=useState(readAuthTheme);
   const [reloadKey,setReloadKey]=useState(0);
+  const [searchLeadTarget,setSearchLeadTarget]=useState<CrmLead|null>(null);
+  const [searchPropertyTarget,setSearchPropertyTarget]=useState<CrmProperty|null>(null);
   const [propertyOptions,setPropertyOptions]=useState<CrmProperty[]>([]);
   const [reservationDraft,setReservationDraft]=useState<ReservationDraft|null>(null);
   const [modal,setModal]=useState<"lead"|"property"|"editProperty"|null>(null);
@@ -6106,6 +6455,13 @@ function App() {
   const soundVolumeRef=useRef(72);
   const soundTestSequenceRef=useRef(0);
   const [pendingNotificationCount, setPendingNotificationCount] = useState(0);
+  useEffect(() => {
+    try {
+      localStorage.setItem("shinecorex.auth.theme", dark ? "dark" : "light");
+    } catch (themeError) {
+      console.error("Could not save the CRM theme preference.", themeError);
+    }
+  }, [dark]);
 
   const setPendingNotificationState = (ids: string[], count: number) => {
     pendingNotificationIdsRef.current = new Set(ids);
@@ -6865,9 +7221,22 @@ function App() {
     setNotificationDetails(null);
     setAssignmentTarget(item);
   };
+  const openGlobalSearchResult=(result:GlobalSearchResult)=>{
+    setMobileOpen(false);
+    if(result.kind==="lead") {
+      setSearchLeadTarget(result.record);
+      setPage("Leads");
+    } else if(result.kind==="property") {
+      setSearchPropertyTarget(result.record);
+      setPage("Properties");
+    } else {
+      setSiteVisitTarget(result.record.id);
+      setPage("Bookings");
+    }
+  };
   const content:Record<Page,ReactNode>={
-    Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)} soundReady={soundReady} soundError={soundError} onEnableSound={()=>toggleSound(true)} desktopNotificationStatus={desktopNotificationStatus} desktopNotificationError={desktopNotificationError} onEnableDesktopNotifications={()=>void enableDesktopNotifications()}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated}/>,
-    Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} focusDate={calendarFocusDate} onFocusDateApplied={()=>setCalendarFocusDate(null)}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
+    Dashboard:<Dashboard setPage={setPage} employee={employee} employeeName={user.display_name} reloadKey={reloadKey} onLinkTelegram={()=>setTelegramEmployeeLinkOpen(true)} soundReady={soundReady} soundError={soundError} onEnableSound={()=>toggleSound(true)} desktopNotificationStatus={desktopNotificationStatus} desktopNotificationError={desktopNotificationError} onEnableDesktopNotifications={()=>void enableDesktopNotifications()}/>, Leads:<Leads openModal={()=>setModal("lead")} reloadKey={reloadKey} properties={propertyOptions} setPage={setPage} onChanged={onCreated} initialLead={searchLeadTarget} onInitialLeadOpened={()=>setSearchLeadTarget(null)}/>,
+    Properties:<Properties openModal={()=>setModal("property")} onEditProperty={openPropertyEditor} reloadKey={reloadKey} canManage={user.role==="admin"} initialProperty={searchPropertyTarget} onInitialPropertyOpened={()=>setSearchPropertyTarget(null)}/>, Deals:<Deals properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} canManage={user.role==="admin"}/>, Bookings:<Bookings reloadKey={reloadKey} onChanged={onCreated} user={user} onStartReservation={(booking)=>{setReservationDraft({leadId:booking.leadId,customerName:booking.customer,customerPhone:booking.contact,propertyId:booking.propertyId,propertyName:booking.property,assignedTo:booking.assignedTo,assignedToName:booking.employee});setPage("Bookings");}} initialVisitId={siteVisitTarget} onInitialVisitOpened={()=>setSiteVisitTarget(null)} initialDraft={reservationDraft} clearDraft={()=>setReservationDraft(null)}/>, Calendar:<CalendarPage setPage={setPage} properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} focusDate={calendarFocusDate} onFocusDateApplied={()=>setCalendarFocusDate(null)}/>, Tasks:<Tasks properties={propertyOptions} reloadKey={reloadKey} onChanged={onCreated} user={user}/>,
     Communication:<Communication key={`${conversationTargetChannel || "live_chat"}:${conversationTarget || "communication"}`} user={user} initialConversationId={conversationTarget} initialConversationChannel={conversationTargetChannel} setPage={setPage}/>, Employees:<Employees user={user} reloadKey={reloadKey} onChanged={onCreated}/>, Activity:<Activity/>, Reports:<Reports/>, Notifications:<Notifications
       currentUserId={user.id}
       isAdmin={user.role==="admin"}
@@ -6901,7 +7270,7 @@ function App() {
   };
   return <div className={`app-shell ${dark?"dark":""} ${collapsed?"is-collapsed":""}`}>
     <aside className={`sidebar ${mobileOpen?"mobile-open":""}`}><div className="sidebar-brand"><Brand compact={collapsed}/><button onClick={()=>setCollapsed(!collapsed)}><Icon name="menu"/></button></div><div className="role-pill"><span>{user.role.toUpperCase()} WORKSPACE</span></div><nav>{nav.filter(x=>!employee||!["Employees","Settings"].includes(x.page)).map(item=><button key={item.page} className={page===item.page?"active":""} onClick={()=>{setPage(item.page);setMobileOpen(false)}} title={item.page}><Icon name={item.icon}/>{!collapsed&&<span>{item.page}</span>}</button>)}</nav><div className="sidebar-bottom"><div className="user-mini"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)}/>{!collapsed&&<div><b>{user.display_name}</b><span>{user.role}</span></div>}{!collapsed&&<button onClick={logout} title="Sign out"><Icon name="logout" size={16}/></button>}</div></div></aside>
-    <main className="workspace"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Icon name="menu"/></button><div className="breadcrumbs"><CompanyLogo variant={dark ? "dark" : "light"} className="header-company-logo"/><Icon name="arrow" size={12}/><b>{title}</b></div><div className="top-actions"><button onClick={()=>setDark(!dark)} aria-label="Toggle theme"><Icon name={dark?"sun":"moon"}/></button><button className="bell-button" onClick={()=>setPage("Notifications")} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Icon name="bell"/>{unreadNotifications > 0 && <i/>}</button><div className="top-profile"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{user.display_name}</b><span>{user.role}</span></div></div></div></header><div className="workspace-scroll">{content[page]}</div></main>
+    <main className="workspace"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(!mobileOpen)}><Icon name="menu"/></button><div className="breadcrumbs"><CompanyLogo variant={dark ? "dark" : "light"} className="header-company-logo"/><Icon name="arrow" size={12}/><b>{title}</b></div><div className="top-actions"><GlobalSearch onOpen={openGlobalSearchResult}/><button onClick={()=>setDark(!dark)} aria-label="Toggle theme"><Icon name={dark?"sun":"moon"}/></button><button className="bell-button" onClick={()=>setPage("Notifications")} aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Icon name="bell"/>{unreadNotifications > 0 && <i/>}</button><div className="top-profile"><Avatar initials={user.display_name.split(" ").map((part)=>part[0]).join("").slice(0,2)} size="sm"/><div><b>{user.display_name}</b><span>{user.role}</span></div></div></div></header><div className="workspace-scroll">{content[page]}</div></main>
     {mobileOpen&&<button className="mobile-scrim" onClick={()=>setMobileOpen(false)}/>}
     {modal&&<Modal type={modal} close={closeModal} onCreated={onCreated} properties={propertyOptions} property={editingProperty ?? undefined}/>}
     {telegramEmployeeLinkOpen&&<TelegramEmployeeLinkDialog close={()=>setTelegramEmployeeLinkOpen(false)}/>}
