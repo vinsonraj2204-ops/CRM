@@ -1258,3 +1258,38 @@ body .deal-opportunity .deal-card-value{font-size:15px!important}
   .notification-feed-card{transition:none}
   .notification-feed-card:hover{transform:none}
 }
+
+.modal-backdrop{padding:clamp(10px,3vw,24px);overflow-y:auto;animation:modalBackdropEnter .25s ease both}
+.modal{width:min(620px,100%);max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);min-height:0;display:flex;flex-direction:column;overflow:hidden;border-radius:18px;padding:22px;box-shadow:0 24px 70px rgba(13,31,61,.24);animation:modalEnter .25s cubic-bezier(.2,.75,.25,1) both}
+.modal>header{flex:none;margin:0 0 18px;padding:0 0 15px;border-bottom:1px solid var(--line)}
+.modal:has(>form)>form{min-height:0;flex:1;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0 2px 2px 0}
+.modal:has(>form) footer{position:sticky;bottom:0;z-index:1;background:var(--card);padding:14px 0 0;margin-top:18px;border-top:1px solid var(--line)}
+.modal:not(:has(>form)){overflow-y:auto;overscroll-behavior:contain}
+.modal:not(:has(>form))>header{position:sticky;top:-22px;z-index:1;background:var(--card);padding-top:2px}
+.modal:not(:has(>form))>footer{position:sticky;bottom:-22px;z-index:1;background:var(--card);padding:14px 0 0;margin-top:20px;border-top:1px solid var(--line)}
+.modal input,.modal select,.modal textarea,.image-preview-modal button{transition:border-color .18s ease,box-shadow .18s ease,transform .18s ease}
+.modal input:focus,.modal select:focus,.modal textarea:focus{border-color:#77a9eb;box-shadow:0 0 0 3px rgba(20,117,229,.13)}
+.modal-error,.modal .auth-error{margin:14px 0 0;padding:10px 12px;border:1px solid #f3c6cb;border-radius:9px;background:#fff2f3;color:#a52e3e;font-size:12px;line-height:1.45}
+.modal button,.image-preview-modal button{transition:transform .16s ease,background-color .16s ease,border-color .16s ease}
+.modal button:hover:not(:disabled),.image-preview-modal button:hover:not(:disabled){transform:translateY(-1px)}
+.modal button:active:not(:disabled),.image-preview-modal button:active:not(:disabled){transform:translateY(0) scale(.98)}
+.modal .btn:active:not(:disabled){transform:translateY(0) scale(.98)}
+.modal-exit-pending{visibility:hidden!important;pointer-events:none!important}
+.modal-backdrop.modal-exiting{animation:modalBackdropExit .18s ease both!important}
+.modal-exiting .modal,.modal-exiting .image-preview-modal{animation:modalExit .18s ease both!important}
+.image-preview-modal{width:min(960px,100%);max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow:auto;border-radius:18px;animation:modalEnter .25s cubic-bezier(.2,.75,.25,1) both}
+.image-preview-modal img{max-height:calc(100dvh - 76px)}
+@keyframes modalBackdropEnter{from{opacity:0}to{opacity:1}}
+@keyframes modalEnter{from{opacity:0;transform:translateY(14px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes modalBackdropExit{to{opacity:0}}
+@keyframes modalExit{to{opacity:0;transform:translateY(5px) scale(.96)}}
+@media(max-width:600px){
+  .modal-backdrop{padding:8px;align-items:center}
+  .modal{width:100%;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);padding:17px;border-radius:14px}
+  .modal h2{font-size:18px}
+  .modal .form-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .modal .form-grid .full{grid-column:auto}
+  .modal footer{flex-wrap:wrap}
+  .image-preview-modal{width:100%;max-height:calc(100dvh - 16px);padding:8px;border-radius:14px}
+  .image-preview-modal img{max-height:calc(100dvh - 48px)}
+}

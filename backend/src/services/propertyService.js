@@ -187,7 +187,6 @@ export async function updateProperty(id, data, { database = pool } = {}) {
         throw new HttpError(409, "Cancel or expire the active reservation before changing property availability.", "PROPERTY_HAS_ACTIVE_RESERVATION");
       }
     }
-    values.push(id);
     const result = await client.query(
       `UPDATE properties SET ${assignments.join(", ")}, updated_at = NOW()
        WHERE id = $${values.length} AND archived_at IS NULL RETURNING ${propertyColumns}`,

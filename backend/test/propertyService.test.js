@@ -88,6 +88,31 @@ test("integration property lookup supports exact CRM IDs and case-insensitive pr
   ]);
 });
 
+test("property updates pass exactly the values referenced by SQL placeholders", async () => {
+  const calls = [];
+  const client = {
+    async query(statement, values = []) {
+      calls.push({ statement, values });
+      if (statement.startsWith("SELECT id FROM properties")) {
+        return { rowCount: 1, rows: [{ id: demoProperty.id }] };
+      }
+      if (statement.startsWith("UPDATE properties")) {
+        return { rowCount: 1, rows: [{ ...demoProperty, name: "Updated home", price: "6000000.00" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const database = { async connect() { return client; } };
+
+  await updateProperty(demoProperty.id, { name: "Updated home", price: 6000000 }, { database });
+
+  const update = calls.find(({ statement }) => statement.startsWith("UPDATE properties"));
+  const placeholderIndexes = [...update.statement.matchAll(/\$(\d+)/g)].map((match) => Number(match[1]));
+  assert.equal(Math.max(...placeholderIndexes), update.values.length);
+  assert.deepEqual(update.values, ["Updated home", 6000000, demoProperty.id]);
+});
+
 test("manual property availability cannot overwrite an active reservation", async () => {
   const statements = [];
   let released = false;

@@ -777,6 +777,8 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
     const [calendarView, setCalendarView] = useState(false);
     const [editing, setEditing] = useState<BookingRecord | null>(null);
     const [showForm, setShowForm] = useState(false);
+    const [bookingSaving, setBookingSaving] = useState(false);
+    const [bookingFormError, setBookingFormError] = useState("");
     const [rescheduling, setRescheduling] = useState(false);
     const [viewing, setViewing] = useState<BookingRecord | null>(null);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -966,6 +968,8 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
     };
     const saveBooking = async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
+      setBookingSaving(true);
+      setBookingFormError("");
       const data = new FormData(event.currentTarget);
       const propertyId = String(data.get("property_id") ?? "");
       const startsAt = new Date(`${String(data.get("date"))}T${String(data.get("time"))}:00+05:30`).toISOString();
@@ -1066,7 +1070,10 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
             : "The update was saved, but site visits could not refresh.");
         window.setTimeout(() => setNotice(""), 3000);
       } catch (saveError) {
+        setBookingFormError(saveError instanceof Error ? saveError.message : "Unable to save site visit.");
         setNotice(saveError instanceof Error ? saveError.message : "Unable to save site visit.");
+      } finally {
+        setBookingSaving(false);
       }
     };
     const openNewBooking = () => { setEditing(null); setRescheduling(false); setShowForm(true); };
@@ -1111,7 +1118,7 @@ function Bookings({ reloadKey, onChanged, onStartReservation, initialVisitId, on
       {loading && <div className="booking-empty">Loading site visits...</div>}
       {!loading && loadError && <div className="booking-empty">Site visits could not be loaded.</div>}
       {notice && <div className="booking-toast" role="status">{notice}</div>}
-      {showForm && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setShowForm(false); setEditing(null); setRescheduling(false); } }}><div className="modal booking-modal"><header><div><span className="eyebrow">{rescheduling ? "CHANGE VISIT TIME" : editing ? "UPDATE APPOINTMENT" : "SITE VISIT"}</span><h2>{rescheduling ? `Reschedule ${editing?.id}` : editing ? `Edit ${editing.id}` : "Create booking"}</h2></div><button onClick={() => { setShowForm(false); setEditing(null); setRescheduling(false); }} aria-label="Close"><Icon name="close" /></button></header><form onSubmit={saveBooking}><div className="form-grid"><label>Customer name<input name="customer" required defaultValue={editing?.customer} placeholder="Customer name" /></label><label>Contact number<input name="contact" required defaultValue={editing?.contact} placeholder="+91 00000 00000" /></label><label>Email address<input name="email" type="email" defaultValue={editing?.email} placeholder="name@email.com" /></label><label>Property<select name="property_id" required defaultValue={editing?.propertyId ?? ""} disabled={Boolean(editing)}><option value="" disabled>Select property</option>{properties.map((property) => <option value={property.id} key={property.id}>{property.name} · {property.city}</option>)}</select></label><label>Visit date<input name="date" type="date" required defaultValue={editing?.date ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() + 86400000))} /></label><label>Visit time<input name="time" type="time" required defaultValue={editing?.time ?? "14:00"} /></label><label>Assigned employee<select name="assigned_to" defaultValue={editing?.assignedTo ?? ""}><option value="">Unassigned</option>{editing?.assignedTo && !employees.some((candidate) => candidate.id === editing.assignedTo) && <option value={editing.assignedTo}>{editing.employee} (inactive)</option>}{employees.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.display_name}</option>)}</select></label></div><p>{editing?.location || "Property location is shown after selection."} · Times are in Asia/Kolkata.</p><label>Additional notes<textarea name="notes" defaultValue={editing?.notes} placeholder="Visit preferences, accessibility needs or follow-up notes..." /></label><footer><Button secondary onClick={() => { setShowForm(false); setEditing(null); setRescheduling(false); }}>Cancel</Button><Button type="submit">{rescheduling ? "Save new visit time" : editing ? "Save changes" : "Create site visit"}</Button></footer></form></div></div>}
+      {showForm && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !bookingSaving) { setShowForm(false); setEditing(null); setRescheduling(false); } }}><div className="modal booking-modal"><header><div><span className="eyebrow">{rescheduling ? "CHANGE VISIT TIME" : editing ? "UPDATE APPOINTMENT" : "SITE VISIT"}</span><h2>{rescheduling ? `Reschedule ${editing?.reference}` : editing ? `Edit ${editing.reference}` : "Create booking"}</h2></div><button onClick={() => { setShowForm(false); setEditing(null); setRescheduling(false); }} disabled={bookingSaving} aria-label="Close"><Icon name="close" /></button></header><form onSubmit={saveBooking}><div className="form-grid"><label>Customer name<input name="customer" required defaultValue={editing?.customer} placeholder="Customer name" /></label><label>Contact number<input name="contact" required defaultValue={editing?.contact} placeholder="+91 00000 00000" /></label><label>Email address<input name="email" type="email" defaultValue={editing?.email} placeholder="name@email.com" /></label><label>Property<select name="property_id" required defaultValue={editing?.propertyId ?? ""} disabled={Boolean(editing)}><option value="" disabled>Select property</option>{properties.map((property) => <option value={property.id} key={property.id}>{property.name} · {property.city}</option>)}</select></label><label>Visit date<input name="date" type="date" required defaultValue={editing?.date ?? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() + 86400000))} /></label><label>Visit time<input name="time" type="time" required defaultValue={editing?.time ?? "14:00"} /></label><label>Assigned employee<select name="assigned_to" defaultValue={editing?.assignedTo ?? ""}><option value="">Unassigned</option>{editing?.assignedTo && !employees.some((candidate) => candidate.id === editing.assignedTo) && <option value={editing.assignedTo}>{editing.employee} (inactive)</option>}{employees.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.display_name}</option>)}</select></label></div><p>{editing?.location || "Property location is shown after selection."} · Times are in Asia/Kolkata.</p><label>Additional notes<textarea name="notes" defaultValue={editing?.notes} placeholder="Visit preferences, accessibility needs or follow-up notes..." /></label>{bookingFormError && <p className="modal-error" role="alert">{bookingFormError}</p>}<footer><Button secondary onClick={() => { setShowForm(false); setEditing(null); setRescheduling(false); }} disabled={bookingSaving}>Cancel</Button><Button type="submit" disabled={bookingSaving}>{bookingSaving ? "Saving..." : rescheduling ? "Save new visit time" : editing ? "Save changes" : "Create site visit"}</Button></footer></form></div></div>}
       {viewing && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setViewing(null); }}><div className="modal booking-details"><header><div><span className="eyebrow">SITE VISIT · {viewing.reference}</span><h2>{viewing.customer}</h2></div><button onClick={() => setViewing(null)} aria-label="Close"><Icon name="close" /></button></header>
         <button type="button" className="booking-property-image" onClick={() => setPreviewImage(viewing.propertyImage || stockPropertyImageForName(viewing.property))} aria-label={`Preview ${viewing.property}`}><img src={viewing.propertyImage || stockPropertyImageForName(viewing.property)} alt={viewing.property} onError={(event) => { event.currentTarget.src = stockPropertyImageForName(viewing.property); }}/></button>
         <div className="booking-detail-grid">
@@ -1182,6 +1189,7 @@ function Reservations({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [formOpen, setFormOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<CrmReservation | null>(null);
   const [viewing, setViewing] = useState<CrmReservation | null>(null);
   const [cancelTarget, setCancelTarget] = useState<CrmReservation | null>(null);
@@ -1227,6 +1235,8 @@ function Reservations({
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setSaving(true);
+    setError("");
     const form = new FormData(event.currentTarget);
     const payload = {
       lead_id: String(form.get("lead_id") || ""),
@@ -1259,6 +1269,8 @@ function Reservations({
       window.setTimeout(() => setNotice(""), 3000);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Unable to save reservation.");
+    } finally {
+      setSaving(false);
     }
   };
   const changeStatus = async (reservation: CrmReservation, status: ReservationStatus) => {
@@ -1349,8 +1361,8 @@ function Reservations({
       </div>
     </div>}
     {notice && <div className="booking-toast" role="status">{notice}</div>}
-    {formOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setFormOpen(false); setEditing(null); setDraft(null); } }}><section className="modal booking-modal">
-      <header><div><span className="eyebrow">{editing ? "UPDATE RESERVATION" : "PROPERTY RESERVATION"}</span><h2>{editing ? `Edit ${editing.customer_name}` : "Create reservation"}</h2></div><button onClick={() => { setFormOpen(false); setEditing(null); setDraft(null); }} aria-label="Close"><Icon name="close" /></button></header>
+    {formOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) { setFormOpen(false); setEditing(null); setDraft(null); } }}><section className="modal booking-modal">
+      <header><div><span className="eyebrow">{editing ? "UPDATE RESERVATION" : "PROPERTY RESERVATION"}</span><h2>{editing ? `Edit ${editing.customer_name}` : "Create reservation"}</h2></div><button onClick={() => { setFormOpen(false); setEditing(null); setDraft(null); }} disabled={saving} aria-label="Close"><Icon name="close" /></button></header>
       <form onSubmit={save}><div className="form-grid">
         <label>Customer / lead<select name="lead_id" required defaultValue={editing?.lead_id ?? draft?.leadId ?? ""} disabled={Boolean(editing)}><option value="" disabled>Select lead</option>{draft && !leads.some((lead) => lead.id === draft.leadId) && <option value={draft.leadId}>{draft.customerName} · {draft.customerPhone}</option>}{leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.customer_name} · {lead.phone}</option>)}</select></label>
         <label>CRM property<select name="property_id" required defaultValue={editing?.property_id ?? draft?.propertyId ?? ""} disabled={Boolean(editing)}><option value="" disabled>Select property</option>{draft && !properties.some((property) => property.id === draft.propertyId) && <option value={draft.propertyId}>{draft.propertyName}</option>}{properties.filter((property) => property.availability === "Available" || property.id === editing?.property_id || property.id === draft?.propertyId).map((property) => <option key={property.id} value={property.id}>{property.name} · {property.city}</option>)}</select></label>
@@ -1361,7 +1373,7 @@ function Reservations({
         <label>Reservation date<input name="reservation_date" type="date" required defaultValue={editing?.reservation_date ?? initialDateInKolkata()} /></label>
         <label>Expires on<input name="expires_on" type="date" required defaultValue={editing?.expires_on ?? dateAfter(initialDateInKolkata(), 7)} /></label>
         <label>Status<select name="status" defaultValue={editing?.status ?? "Pending"}>{(editing ? ["Pending", "Reserved", "Payment Pending", "Confirmed", "Expired", "Cancelled"] : ["Pending", "Reserved", "Payment Pending", "Confirmed"]).map((status) => <option key={status}>{status}</option>)}</select></label>
-      </div>{error && <p className="auth-error" role="alert">{error}</p>}<footer><Button secondary onClick={() => { setFormOpen(false); setEditing(null); setDraft(null); }}>Cancel</Button><Button type="submit">{editing ? "Save reservation" : "Create reservation"}</Button></footer></form>
+      </div>{error && <p className="auth-error" role="alert">{error}</p>}<footer><Button secondary onClick={() => { setFormOpen(false); setEditing(null); setDraft(null); }} disabled={saving}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving..." : editing ? "Save reservation" : "Create reservation"}</Button></footer></form>
     </section></div>}
     {viewing && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setViewing(null); }}><section className="modal booking-details">
       <header><div><span className="eyebrow">RESERVATION HISTORY</span><h2>{viewing.customer_name} · {viewing.property_name}</h2></div><button onClick={() => setViewing(null)} aria-label="Close"><Icon name="close" /></button></header>
@@ -2299,7 +2311,7 @@ function Deals({ properties, reloadKey, onChanged, canManage }: {
             <label className="full">Notes<textarea name="notes" defaultValue={selectedDeal?.notes || ""} placeholder="Add context, next steps, or negotiation details" /></label>
           </div>
           {error && <p className="auth-error" role="alert">{error}</p>}
-          <footer><Button secondary disabled={saving} onClick={() => { setFormOpen(false); setSelectedDeal(null); }}>Cancel</Button><Button type="submit" disabled={saving || (!selectedDeal && recordMode === "existing" && (!selectedLeadId || !selectedPropertyId))}>{saving ? "Saving…" : selectedDeal ? "Save changes" : "Create deal"}</Button></footer>
+          <footer><Button secondary disabled={saving} onClick={() => { setFormOpen(false); setSelectedDeal(null); }}>Cancel</Button><Button type="submit" disabled={saving || (!selectedDeal && recordMode === "existing" && (!selectedLeadId || !selectedPropertyId))}>{saving ? "Saving..." : selectedDeal ? "Save changes" : "Create deal"}</Button></footer>
         </form>
       </section>
     </div>}
@@ -5966,7 +5978,87 @@ function TelegramEmployeeLinkDialog({ close }: { close: () => void }) {
   </div>;
 }
 
+function useModalExitAnimations() {
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const staged = new Map<HTMLElement, HTMLElement>();
+    const stage = (backdrop: HTMLElement) => {
+      if (staged.has(backdrop)) return;
+      const clone = backdrop.cloneNode(true) as HTMLElement;
+      clone.classList.add("modal-exit-pending");
+      clone.setAttribute("aria-hidden", "true");
+      clone.inert = true;
+      const sourceControls = backdrop.querySelectorAll("input, textarea, select");
+      const clonedControls = clone.querySelectorAll("input, textarea, select");
+      sourceControls.forEach((source, index) => {
+        const target = clonedControls[index];
+        if (source instanceof HTMLInputElement && target instanceof HTMLInputElement) {
+          target.value = source.value;
+          target.checked = source.checked;
+        } else if (source instanceof HTMLTextAreaElement && target instanceof HTMLTextAreaElement) {
+          target.value = source.value;
+        } else if (source instanceof HTMLSelectElement && target instanceof HTMLSelectElement) {
+          target.value = source.value;
+        }
+      });
+      document.body.append(clone);
+      staged.set(backdrop, clone);
+      window.setTimeout(() => {
+        if (staged.get(backdrop) === clone) {
+          clone.remove();
+          staged.delete(backdrop);
+        }
+      }, 30_000);
+    };
+
+    const handleMouseDown = (event: MouseEvent) => {
+      if (event.target instanceof HTMLElement && event.target.classList.contains("modal-backdrop")) {
+        stage(event.target);
+      }
+    };
+    const handleClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest("button");
+      if (!button || button.disabled || !button.closest(".modal-backdrop")) return;
+      const label = `${button.getAttribute("aria-label") ?? ""} ${button.textContent ?? ""}`.trim();
+      if (/\b(close|cancel|keep it|delete|archive|confirm)\b/i.test(label)) {
+        stage(button.closest(".modal-backdrop") as HTMLElement);
+      }
+    };
+    const handleSubmit = (event: SubmitEvent) => {
+      if (!(event.target instanceof HTMLFormElement)) return;
+      const backdrop = event.target.closest<HTMLElement>(".modal-backdrop");
+      if (backdrop) stage(backdrop);
+    };
+    const observer = new MutationObserver(() => {
+      for (const [backdrop, clone] of staged) {
+        if (backdrop.isConnected || !clone.isConnected || clone.classList.contains("modal-exiting")) continue;
+        clone.classList.remove("modal-exit-pending");
+        clone.classList.add("modal-exiting");
+        window.setTimeout(() => {
+          clone.remove();
+          staged.delete(backdrop);
+        }, 190);
+      }
+    });
+
+    document.addEventListener("mousedown", handleMouseDown, true);
+    document.addEventListener("click", handleClick, true);
+    document.addEventListener("submit", handleSubmit, true);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown, true);
+      document.removeEventListener("click", handleClick, true);
+      document.removeEventListener("submit", handleSubmit, true);
+      observer.disconnect();
+      for (const clone of staged.values()) clone.remove();
+    };
+  }, []);
+}
+
 function App() {
+  useModalExitAnimations();
   const [user,setUser]=useState<CrmUser|null>(null);
   const [authReady,setAuthReady]=useState(false);
   const [unreadNotifications,setUnreadNotifications]=useState(0);
