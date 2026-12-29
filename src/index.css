@@ -1422,3 +1422,8 @@ body .deal-opportunity .deal-card-value{font-size:15px!important}
   .site-visit-toast{transition:none;transform:none!important;will-change:auto}
   .site-visit-toast-presence:not(.is-exiting) .site-visit-toast:hover{transform:none}
 }
+
+.dark{color:var(--ink)}
+b>.customer-display,h2>.customer-display{display:inline-flex!important;margin:0;color:inherit;font:inherit}
+@media(max-width:600px){.topbar .global-search{width:min(100%,32vw)}}
+.dark .btn.secondary:not(:disabled){color:var(--ink)}
