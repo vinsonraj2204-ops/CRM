@@ -1260,7 +1260,7 @@ body .deal-opportunity .deal-card-value{font-size:15px!important}
 }
 
 .modal-backdrop{padding:clamp(10px,3vw,24px);overflow-y:auto;animation:modalBackdropEnter .25s ease both}
-.modal{width:min(620px,100%);max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);min-height:0;display:flex;flex-direction:column;overflow:hidden;border-radius:18px;padding:22px;box-shadow:0 24px 70px rgba(13,31,61,.24);animation:modalEnter .25s cubic-bezier(.2,.75,.25,1) both}
+.modal{max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);min-height:0;display:flex;flex-direction:column;overflow:hidden;border-radius:18px;padding:22px;box-shadow:0 24px 70px rgba(13,31,61,.24);animation:modalEnter .25s cubic-bezier(.2,.75,.25,1) both}
 .modal>header{flex:none;margin:0 0 18px;padding:0 0 15px;border-bottom:1px solid var(--line)}
 .modal:has(>form)>form{min-height:0;flex:1;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0 2px 2px 0}
 .modal:has(>form) footer{position:sticky;bottom:0;z-index:1;background:var(--card);padding:14px 0 0;margin-top:18px;border-top:1px solid var(--line)}
